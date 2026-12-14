@@ -7,6 +7,7 @@ import { sendNotification, formatAppointmentNotification } from '../utils/wxpush
 import { bookingOptionsSchema, createBookingSchema } from '../schemas/booking.js';
 import { P0_GAP_POLICIES } from '../config/p0GapPolicies.js';
 import { computeDailyCapacity, assertNoBedConflict, BedConflictError } from '../utils/bookingCapacity.js';
+import { reserveStaff, SchedulingError } from '../services/appointmentScheduling.js';
 
 async function verifyBookingCode(code) {
   if (!code || code.length < 2) return false;
@@ -72,7 +73,7 @@ export default async function (fastify, opts) {
     // 预约时间验证
     const appointmentDate = new Date(appointmentTime);
     const now = new Date();
-    if (appointmentDate <= now) {
+    if (!Number.isFinite(appointmentDate.getTime()) || appointmentDate <= now) {
       return reply.code(400).send({ error: '预约时间必须在当前时间之后' });
     }
 
@@ -84,7 +85,7 @@ export default async function (fastify, opts) {
       where: {
         customerPhone,
         appointmentTime: { gte: timeRangeStart, lte: timeRangeEnd },
-        status: { in: ['PENDING', 'CONFIRMED'] }
+        status: { in: ['PENDING', 'CONFIRMED', 'ARRIVED', 'IN_SERVICE'] }
       }
     });
 
@@ -92,20 +93,6 @@ export default async function (fastify, opts) {
       return reply.code(409).send({ error: '您在该时段已有预约' });
     }
 
-    // 冲突检测: 同员工+同时段
-    if (assignedStaffId) {
-      const staffConflict = await prisma.appointment.findFirst({
-        where: {
-          assignedStaffId,
-          appointmentTime: { gte: timeRangeStart, lte: timeRangeEnd },
-          status: { in: ['PENDING', 'CONFIRMED'] }
-        }
-      });
-
-      if (staffConflict) {
-        return reply.code(409).send({ error: '该员工在此时段已有预约' });
-      }
-    }
 
     // P0 缺口补齐：新增「同床位同时段不可重复占用」，复用既有 ±1h 窗口；
     // 既有手机号 / 员工冲突检测零改动。
@@ -140,12 +127,18 @@ export default async function (fastify, opts) {
     recordRequest(rateLimitKey);
 
     // 创建预约
-    const appointment = await prisma.appointment.create({
+    let appointment;
+    try {
+    const endDate = new Date(appointmentDate.getTime() + 60 * 60 * 1000);
+    appointment = await prisma.$transaction(async tx => {
+      await reserveStaff(tx, assignedStaffId, appointmentDate, endDate);
+      return tx.appointment.create({
       data: {
-        id: await generateUniqueId(prisma.appointment),
+        id: await generateUniqueId(tx.appointment),
         customerName: customerName || '用户',
         customerPhone,
         appointmentTime: appointmentDate,
+        endTime: endDate,
         notes,
         status: 'PENDING',
         services: { connect: serviceIds.map(id => ({ id })) },
@@ -160,6 +153,11 @@ export default async function (fastify, opts) {
         staff: { select: { id: true, name: true } },
       }
     });
+    }, { isolationLevel: 'ReadCommitted' });
+    } catch (error) {
+      if (error instanceof SchedulingError) return reply.code(error.statusCode).send({ error: error.message });
+      throw error;
+    }
 
     // 异步发送微信通知
     const notificationData = formatAppointmentNotification(appointment);

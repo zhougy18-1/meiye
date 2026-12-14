@@ -6,6 +6,10 @@ import { createStaffSchema, updateStaffSchema, staffListQuerySchema } from '../s
 
 export default async function (fastify, opts) {
   const managerAndAdminAccess = { onRequest: [fastify.authenticate, fastify.hasRole(['ADMIN', 'MANAGER'])] };
+  fastify.get('/me', { onRequest: [fastify.authenticate] }, async (request, reply) => {
+    if (!request.user.staffId) return reply.code(404).send({ message: '没有关联员工' });
+    return prisma.staff.findUnique({ where: { id: request.user.staffId }, select: { id: true, name: true, position: true, shift: true, canPerformService: true } });
+  });
 
   // 创建新员工
   fastify.post('/', { ...managerAndAdminAccess, schema: createStaffSchema }, async (request, reply) => {

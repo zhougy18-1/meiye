@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" :title="form.id ? '编辑预约' : '新增预约'" width="600px" @closed="onDialogClosed">
+  <el-dialog v-model="visible" :title="form.id ? '编辑预约' : '新增预约'" width="min(600px, 95vw)" @closed="onDialogClosed">
     <el-form ref="formRef" :model="form" :rules="rules" label-width="100px">
       <el-form-item label="姓名" prop="customerName">
         <el-autocomplete
@@ -28,7 +28,7 @@
         />
       </el-form-item>
       
-      <el-form-item label="预约时段" prop="appointmentTime">
+      <el-form-item label="开始时间" prop="appointmentTime">
          <el-select 
             v-model="form.appointmentTime" 
             placeholder="选择预约时段"
@@ -43,6 +43,9 @@
          </el-select>
          <!-- P0 缺口补齐：按「床位 × 时段」显示剩余可约，不改变 timeSlots / appointmentHour 交互。 -->
          <div v-if="capacityHint" class="capacity-hint">{{ capacityHint }}</div>
+      </el-form-item>
+      <el-form-item label="结束时间" prop="endTime">
+        <el-time-select v-model="form.endTime" start="08:00" step="00:30" end="23:30" placeholder="选择结束时间" style="width: 100%" />
       </el-form-item>
       
       <el-form-item label="预约项目" prop="serviceIds">
@@ -64,6 +67,11 @@
             :label="`${item.name} (${item.position})`"
             :value="item.id"
           />
+        </el-select>
+      </el-form-item>
+      <el-form-item v-if="form.memberId" label="使用套餐">
+        <el-select v-model="form.packageHoldingId" placeholder="不使用套餐" clearable style="width:100%">
+          <el-option v-for="item in availableHoldings" :key="item.id" :value="item.id" :label="`${item.planName}（剩余 ${item.remainingUses} 次）`" />
         </el-select>
       </el-form-item>
 
@@ -104,6 +112,7 @@ import { getMembers } from '@/api/member.js';
 import { getServiceList } from '@/api/service.js';
 import { getStaffList } from '@/api/staff.js';
 import { createAppointment, getAppointmentCapacity } from '@/api/appointment.js';
+import { getPackageHoldings } from '@/api/package.js';
 // 展示镜像：渠道 / 新老客 / 床位选项集中取自 constants/p0Gap.js，业务判定以后端为准。
 import { CUSTOMER_TYPE_OPTIONS, SOURCE_CHANNEL_OPTIONS, BED_OPTIONS } from '@/constants/p0Gap.js';
 import { ElMessage } from 'element-plus';
@@ -113,6 +122,7 @@ const loading = ref(false);
 const formRef = ref(null);
 const serviceList = ref([]);
 const staffList = ref([]);
+const holdings = ref([]);
 const selectedMember = ref(null);
 const capacity = ref(null);
 const customerTypeOptions = CUSTOMER_TYPE_OPTIONS;
@@ -126,7 +136,9 @@ const getInitialForm = () => ({
   customerPhone: '',
   appointmentDate: null,
   appointmentTime: '',
+  endTime: '',
   assignedStaffId: null,
+  packageHoldingId: null,
   serviceIds: [],
   notes: '',
   // P0 缺口补齐：三个新字段，可空。
@@ -135,11 +147,18 @@ const getInitialForm = () => ({
   bedId: null,
 });
 const form = reactive(getInitialForm());
+const availableHoldings = computed(() => holdings.value.filter(item => item.status === 'ACTIVE' && item.remainingUses > 0 && form.serviceIds.includes(item.plan?.service?.id)));
+watch(() => form.memberId, async id => {
+  form.packageHoldingId = null;
+  holdings.value = id ? await getPackageHoldings({ memberId: id }) : [];
+});
+watch(() => form.serviceIds, () => { if (!availableHoldings.value.some(item => item.id === form.packageHoldingId)) form.packageHoldingId = null; }, { deep: true });
 
 const rules = computed(() => ({
   customerPhone: [{ required: true, message: '请输入联系电话', trigger: 'blur' }],
   appointmentDate: [{ required: true, message: '请选择预约日期', trigger: 'change' }],
   appointmentTime: [{ required: true, message: '请选择预约时段', trigger: 'change' }],
+  endTime: [{ required: true, message: '请选择结束时间', trigger: 'change' }],
   serviceIds: [{ required: true, message: '请至少选择一个服务项目', trigger: 'change' }],
 }));
 
@@ -157,7 +176,7 @@ const fetchServicesAndStaff = async () => {
       getStaffList({ status: 'ACTIVE' }),
     ]);
     serviceList.value = services;
-    staffList.value = staff;
+    staffList.value = staff.filter(item => item.canPerformService);
   } catch {
     ElMessage.error('获取基础数据失败');
   }
@@ -219,11 +238,11 @@ const handleSubmit = async () => {
     if (!valid) return;
     loading.value = true;
     try {
-      const datePart = new Date(form.appointmentDate);
-      const [hours, minutes] = form.appointmentTime.split(':');
-      datePart.setHours(parseInt(hours, 10), parseInt(minutes, 10));
-
-      const submissionData = { ...form, appointmentTime: datePart.toISOString() };
+      const dateKey = toDateParam(form.appointmentDate);
+      const datePart = new Date(`${dateKey}T${form.appointmentTime}:00+08:00`);
+      const endPart = new Date(`${dateKey}T${form.endTime}:00+08:00`);
+      if (endPart <= datePart) { ElMessage.warning('结束时间必须晚于开始时间'); return; }
+      const submissionData = { ...form, appointmentTime: datePart.toISOString(), endTime: endPart.toISOString() };
       delete submissionData.appointmentDate;
       delete submissionData.id;
 
@@ -239,8 +258,9 @@ ElMessage.success('新增预约成功'); // 使用 ElMessage.success
   });
 };
 
-const open = (initialDate = new Date()) => {
+const open = (initialDate = new Date(), staffId = null) => {
   form.appointmentDate = initialDate;
+  form.assignedStaffId = staffId;
   visible.value = true;
 };
 
@@ -263,11 +283,11 @@ const timeSlots = computed(() => {
     const hour = h.toString().padStart(2, '0');
     slots.push({
       value: `${hour}:00`,
-      label: `${hour}:00 - ${hour}:30`,
+      label: `${hour}:00`,
     });
     slots.push({
       value: `${hour}:30`,
-      label: `${hour}:30 - ${(h + 1).toString().padStart(2, '0')}:00`,
+      label: `${hour}:30`,
     });
   }
   return slots;

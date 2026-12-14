@@ -7,8 +7,29 @@ import { managerUsername } from '../utils/shopIdentity.js';
 
 export default async function (fastify, opts) {
   const admin = { onRequest: [fastify.authenticate, fastify.hasRole('ADMIN')] };
+  fastify.patch('/phone-binding', { ...admin, schema: { body: { type: 'object', additionalProperties: false,
+    required: ['userId', 'phone', 'ownerPassword'], properties: {
+      userId: { type: 'string', minLength: 1, maxLength: 191 }, phone: { type: ['string', 'null'], pattern: '^1[3-9][0-9]{9}$' },
+      ownerPassword: { type: 'string', minLength: 1, maxLength: 100 },
+    } } } }, async (request, reply) => {
+    const owner = await prisma.user.findUnique({ where: { id: request.user.id } });
+    if (!owner || !await bcrypt.compare(request.body.ownerPassword, owner.password)) return reply.code(400).send({ message: '老板密码不正确' });
+    const target = await prisma.user.findUnique({ where: { id: request.body.userId } });
+    if (!target || (target.id !== owner.id && !target.staffId)) return reply.code(404).send({ message: '账号不存在' });
+    try {
+      await prisma.$transaction(async tx => {
+        await tx.user.update({ where: { id: target.id }, data: { phone: request.body.phone, authVersion: { increment: 1 } } });
+        await tx.refreshToken.deleteMany({ where: { userId: target.id } });
+        await tx.loginCode.deleteMany({ where: { userId: target.id } });
+      });
+    } catch (error) {
+      if (error.code === 'P2002') return reply.code(409).send({ message: '手机号已绑定其他账号' });
+      throw error;
+    }
+    return { message: '手机号已更新，原有会话已失效' };
+  });
   fastify.get('/staff-accounts', admin, async () => prisma.user.findMany({
-    where: { staffId: { not: null } }, select: { id: true, username: true, role: true, active: true, staff: { select: { id: true, name: true, position: true, shift: true, status: true } } },
+    where: { staffId: { not: null } }, select: { id: true, username: true, role: true, phone: true, active: true, staff: { select: { id: true, name: true, position: true, shift: true, status: true } } },
   }));
   fastify.post('/staff-accounts', { ...admin, schema: { body: { type: 'object', additionalProperties: false,
     required: ['username', 'password', 'role', 'staffId'], properties: {

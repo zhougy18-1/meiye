@@ -184,6 +184,16 @@ fastify.addHook('onSend', async (request, reply, payload) => {
   return maskManagerPayload(request.user?.role, payload);
 });
 
+// Record operation metadata only: never request bodies, query strings or tokens.
+fastify.addHook('onResponse', async (request, reply) => {
+  if (!request.user?.id || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return;
+  const path = (request.routeOptions?.url || '').split('?')[0];
+  if (!path.startsWith('/api/') || path.startsWith('/api/auth/') || path.startsWith('/api/public/')) return;
+  try {
+    await prisma.actionLog.create({ data: { actorId: request.user.id, actorName: request.user.username, actorRole: request.user.role, method: request.method, path: path.slice(0,255), statusCode: reply.statusCode } });
+  } catch (error) { request.log.error({ err: error }, '操作日志写入失败'); }
+});
+
 // --- RBAC 角色权限校验装饰器 ---
 fastify.decorate("hasRole", (requiredRoles) => {
   return async function(request, reply) {
@@ -192,6 +202,10 @@ fastify.decorate("hasRole", (requiredRoles) => {
       reply.code(403).send({ message: '权限不足，禁止访问此资源。' });
     }
   }
+});
+
+fastify.get('/api/audit-logs', { onRequest: [fastify.authenticate, fastify.hasRole('ADMIN')], schema: { querystring: { type: 'object', properties: { take: { type: 'integer', minimum: 1, maximum: 200, default: 100 } }, additionalProperties: false } } }, async request => {
+  return prisma.actionLog.findMany({ orderBy: { occurredAt: 'desc' }, take: request.query.take || 100 });
 });
 
 // --- 全局错误处理器 ---

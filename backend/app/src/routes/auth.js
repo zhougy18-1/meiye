@@ -3,7 +3,7 @@
 import prisma from '../db/prisma.js';
 import bcrypt from 'bcryptjs';
 import svgCaptcha from 'svg-captcha';
-import { randomBytes, createHash } from 'crypto';
+import { randomBytes, createHash, createHmac, randomInt, timingSafeEqual } from 'crypto';
 import { loginSchema, refreshSchema, logoutSchema } from '../schemas/auth.js';
 import { credentialVersion, isConfiguredShopAccount } from '../utils/shopIdentity.js';
 
@@ -31,6 +31,10 @@ export default async function (fastify, opts) {
   const captchaRateLimit = { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } };
   // 续期不是爆破面（拿不到 cookie 就必然 401），限额跟登录共用会让同门店多设备互相挤掉线
   const refreshRateLimit = { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } };
+  const phoneCodeRateLimit = { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } };
+  const mockSmsEnabled = () => process.env.NODE_ENV === 'test' && process.env.SMS_LOGIN_PROVIDER === 'mock' && (process.env.SMS_LOGIN_SECRET?.length || 0) >= 32;
+  const codeDigest = value => createHmac('sha256', process.env.SMS_LOGIN_SECRET).update(value).digest('hex');
+  const phoneField = { type: 'string', pattern: '^1[3-9][0-9]{9}$' };
 
   fastify.get('/captcha', captchaRateLimit, async (request, reply) => {
     const captcha = svgCaptcha.create({
@@ -46,7 +50,8 @@ export default async function (fastify, opts) {
   });
   
   fastify.post('/login', { schema: loginSchema, ...loginRateLimit }, async (request, reply) => {
-    const { username, password, captchaText, trustDevice } = request.body;
+    const { username, password, captchaText, trustDevice, mode = 'username' } = request.body;
+    if (mode === 'username' && process.env.LEGACY_ACCOUNT_LOGIN_ENABLED === 'false') return reply.code(403).send({ message: '请使用手机号登录' });
 
     const config = await prisma.systemConfig.findUnique({ where: { id: 1 } });
     if (config?.enableLoginCaptcha) {
@@ -56,7 +61,7 @@ export default async function (fastify, opts) {
       }
       request.session.captcha = null;
     }
-    const user = await prisma.user.findUnique({ where: { username }, include: { staff: true } });
+    const user = await prisma.user.findUnique({ where: mode === 'phone' ? { phone: username } : { username }, include: { staff: true } });
     if (!isConfiguredShopAccount(user)) {
       return reply.code(401).send({ message: '用户名或密码错误' });
     }
@@ -95,6 +100,55 @@ export default async function (fastify, opts) {
     return { accessToken };
   });
   
+  // Test-only mock: real SMS is unavailable until provider integration is reviewed.
+  fastify.post('/phone-code', { ...phoneCodeRateLimit, schema: { body: { type: 'object', additionalProperties: false, required: ['phone'], properties: { phone: phoneField } } } }, async (request, reply) => {
+    if (!mockSmsEnabled()) return reply.code(503).send({ message: '短信登录暂未启用' });
+    const user = await prisma.user.findUnique({ where: { phone: request.body.phone }, include: { staff: true } });
+    if (!isConfiguredShopAccount(user)) return { message: '如账号可用，验证码已发送' };
+    const phoneHash = codeDigest(`phone:${request.body.phone}`), ipHash = codeDigest(`ip:${request.ip}`);
+    const code = String(randomInt(0, 1000000)).padStart(6, '0');
+    const result = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM User WHERE id = ${user.id} FOR UPDATE`;
+      const now = new Date(), hourAgo = new Date(now.getTime()-3600000), minuteAgo = new Date(now.getTime()-60000);
+      const recent = await tx.loginCode.count({ where: { phoneHash, createdAt: { gte: minuteAgo } } });
+      const hourly = await tx.loginCode.count({ where: { phoneHash, createdAt: { gte: hourAgo } } });
+      if (recent || hourly >= 5) return false;
+      await tx.loginCode.updateMany({ where: { userId: user.id, consumedAt: null }, data: { consumedAt: now } });
+      await tx.loginCode.create({ data: { userId: user.id, phoneHash, ipHash, codeHash: codeDigest(`code:${request.body.phone}:${code}`), expiresAt: new Date(now.getTime()+300000) } });
+      return true;
+    }, { isolationLevel: 'ReadCommitted' });
+    if (!result) return reply.code(429).send({ message: '请求过于频繁，请稍后再试' });
+    return { message: '测试验证码已生成', testCode: code };
+  });
+
+  fastify.post('/phone-login', { ...phoneCodeRateLimit, schema: { body: { type: 'object', additionalProperties: false, required: ['phone', 'code'], properties: { phone: phoneField, code: { type: 'string', pattern: '^[0-9]{6}$' }, trustDevice: { type: 'boolean' } } } } }, async (request, reply) => {
+    if (!mockSmsEnabled()) return reply.code(503).send({ message: '短信登录暂未启用' });
+    const { phone, code, trustDevice } = request.body;
+    const phoneHash = codeDigest(`phone:${phone}`), digest = codeDigest(`code:${phone}:${code}`);
+    const user = await prisma.user.findUnique({ where: { phone }, include: { staff: true } });
+    if (!isConfiguredShopAccount(user)) return reply.code(401).send({ message: '手机号或验证码无效' });
+    const refreshTokenValue = randomBytes(64).toString('hex'), days = trustDevice ? 7 : 1;
+    const validUser = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM User WHERE id = ${user.id} FOR UPDATE`;
+      const current = await tx.user.findUnique({ where: { id: user.id }, include: { staff: true } });
+      if (!isConfiguredShopAccount(current) || current.phone !== phone) return null;
+      const latest = await tx.loginCode.findFirst({ where: { phoneHash, userId: user.id }, orderBy: { createdAt: 'desc' } });
+      if (!latest) return null;
+      await tx.$queryRaw`SELECT id FROM LoginCode WHERE id = ${latest.id} FOR UPDATE`;
+      const row = await tx.loginCode.findUnique({ where: { id: latest.id } });
+      if (!row || row.consumedAt || row.attempts >= 5 || row.expiresAt <= new Date()) return null;
+      const equal = timingSafeEqual(Buffer.from(row.codeHash, 'hex'), Buffer.from(digest, 'hex'));
+      await tx.loginCode.update({ where: { id: row.id }, data: equal ? { consumedAt: new Date() } : { attempts: { increment: 1 } } });
+      if (!equal) return null;
+      await tx.refreshToken.create({ data: { token: hashRefreshToken(refreshTokenValue), expiresAt: new Date(Date.now() + days * 86400000), validityDays: days, userId: current.id } });
+      return current;
+    }, { isolationLevel: 'ReadCommitted' });
+    if (!validUser) return reply.code(401).send({ message: '手机号或验证码无效' });
+    const accessToken = fastify.jwt.sign({ id: validUser.id, username: validUser.username, role: validUser.role, credentialVersion: credentialVersion(validUser) }, { expiresIn: '1h' });
+    reply.setCookie('refreshToken', refreshTokenValue, refreshCookieOptions(days * 86400));
+    return { accessToken };
+  });
+
   fastify.post('/refresh', { schema: refreshSchema, ...refreshRateLimit }, async (request, reply) => {
     // 优先从 httpOnly cookie 读取，body 仅兼容旧客户端
     const refreshToken = request.cookies?.refreshToken || request.body?.refreshToken;

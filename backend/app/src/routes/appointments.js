@@ -11,6 +11,7 @@ import {
 import { applyAuth } from '../utils/applyAuth.js';
 import { shopDayRange, shopTodayRange } from '../utils/shopTime.js';
 import { computeDailyCapacity, assertNoBedConflict, BedConflictError } from '../utils/bookingCapacity.js';
+import { reserveStaff, SchedulingError } from '../services/appointmentScheduling.js';
 
 export default async function (fastify, opts) {
   applyAuth(fastify, opts);
@@ -46,7 +47,9 @@ export default async function (fastify, opts) {
         customerName,
         customerPhone,
         appointmentTime,
+        endTime,
         assignedStaffId,
+        packageHoldingId,
         serviceIds,
         notes,
         customerType,
@@ -63,6 +66,10 @@ export default async function (fastify, opts) {
     // 陷阱 T-06：店内 POST 原无任何冲突检测，本轮只新增床位冲突，
     // 不补手机号/员工 ±1h 检测（既有检测只在公开 booking.js，属不变更项）。
     const appointmentDate = new Date(appointmentTime);
+    const endDate = new Date(endTime);
+    if (!Number.isFinite(appointmentDate.getTime()) || !Number.isFinite(endDate.getTime()) || endDate <= appointmentDate) {
+      return reply.code(400).send({ message: '请选择有效的开始与结束时间' });
+    }
     const timeRangeStart = new Date(appointmentDate.getTime() - 60 * 60 * 1000);
     const timeRangeEnd = new Date(appointmentDate.getTime() + 60 * 60 * 1000);
     try {
@@ -72,12 +79,23 @@ export default async function (fastify, opts) {
       throw error;
     }
 
-      const newAppointment = await prisma.appointment.create({
+      try {
+      const newAppointment = await prisma.$transaction(async tx => {
+        await reserveStaff(tx, assignedStaffId, appointmentDate, endDate);
+        if (packageHoldingId) {
+          const holding = await tx.packageHolding.findUnique({ where: { id: packageHoldingId }, include: { plan: true } });
+          if (!holding || !memberId || holding.memberId !== memberId || holding.status !== 'ACTIVE' || holding.remainingUses < 1 || (holding.expiresAt && holding.expiresAt <= appointmentDate) || !serviceIds.includes(holding.plan.serviceId)) {
+            throw new SchedulingError('请选择属于该客户且可用于所选项目的有效套餐', 400);
+          }
+        }
+        return tx.appointment.create({
         data: {
-          id: await generateUniqueId(prisma.appointment),
+          id: await generateUniqueId(tx.appointment),
           customerName: customerName || '非会员用户',
           customerPhone: linkedMember?.phone || customerPhone,
           appointmentTime: appointmentDate,
+          endTime: endDate,
+          packageHoldingId: packageHoldingId || null,
           notes,
           status: 'PENDING',
           services: { connect: serviceIds.map(id => ({ id })) },
@@ -94,7 +112,12 @@ export default async function (fastify, opts) {
           services: true,
         },
       });
+      }, { isolationLevel: 'ReadCommitted' });
       return newAppointment;
+      } catch (error) {
+        if (error instanceof SchedulingError) return reply.code(error.statusCode).send({ message: error.message });
+        throw error;
+      }
 
   });
 
@@ -131,11 +154,14 @@ export default async function (fastify, opts) {
       const { id } = request.params;
       const { status } = request.body;
 
-          const updatedAppointment = await prisma.appointment.update({
-              where: { id },
-              data: { status },
-          });
-          return updatedAppointment;
+      const transitions = { PENDING: ['CONFIRMED', 'EXPIRED'], CONFIRMED: ['ARRIVED', 'EXPIRED'], ARRIVED: ['IN_SERVICE', 'EXPIRED'], IN_SERVICE: ['COMPLETED'], COMPLETED: [] };
+      const current = await prisma.appointment.findUnique({ where: { id } });
+      if (!current) return reply.code(404).send({ message: '预约不存在' });
+      if (current.status === status) return current;
+      if (!transitions[current.status]?.includes(status)) return reply.code(409).send({ message: '预约状态不能这样变更' });
+      const changed = await prisma.appointment.updateMany({ where: { id, status: current.status }, data: { status } });
+      if (changed.count !== 1) return reply.code(409).send({ message: '预约状态已变化，请刷新' });
+      return prisma.appointment.findUnique({ where: { id } });
 
   });
 }

@@ -58,7 +58,7 @@ export default async function packagesRoutes(fastify, opts) {
   });
   fastify.post('/holdings', { preHandler: manager, schema: { body: body({ memberId: id, planId: id, paidAmount: money,
     paymentMethod: { type: 'string', enum: paymentMethods }, requestKey }) } }, handle(request => service.purchase(request.body, request.user)));
-  fastify.post('/holdings/:id/redeem', { schema: { params, body: body({ requestKey, staffId: id, note: { type: 'string', maxLength: 500 } }, ['requestKey', 'staffId']) } },
+  fastify.post('/holdings/:id/redeem', { schema: { params, body: body({ requestKey, staffId: id, appointmentId: id, note: { type: 'string', maxLength: 500 } }, ['requestKey', 'staffId']) } },
     handle(request => service.redeem(request.params.id, request.body, request.user)));
   fastify.post('/usages/:id/reverse', { preHandler: manager, schema: { params, body: body({ reason: { type: 'string', minLength: 1, maxLength: 500 } }) } },
     handle(request => {

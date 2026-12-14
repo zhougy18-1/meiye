@@ -37,6 +37,7 @@ test('staff access is scoped, cashier cannot use reports or refund, disabled ses
     assert.ok(records.every(row => row.staffId === staffIds[0]));
     assert.equal((await call('/reports', 'GET', null, cashier)).status, 403);
     assert.equal((await call('/users/staff-accounts', 'GET', null, cashier)).status, 403);
+    assert.equal((await call('/audit-logs', 'GET', null, cashier)).status, 403);
     assert.equal((await call('/packages/holdings/some-id/refund', 'POST', {}, cashier)).status, 403);
     const redeem = await call(`/packages/holdings/${holdingId}/redeem`, 'POST', { requestKey: `cashier-redeem-${marker}`, staffId: staffIds[0] }, cashier);
     assert.equal(redeem.status, 200);
@@ -54,6 +55,11 @@ test('staff access is scoped, cashier cannot use reports or refund, disabled ses
     assert.equal((await call('/appointments', 'GET', null, stylist)).status, 401);
     assert.equal((await call(`/users/staff-accounts/${user.id}`, 'PATCH', { active: true }, admin)).status, 200);
     assert.equal((await call('/appointments', 'GET', null, stylist)).status, 401);
+    const logsResponse = await call('/audit-logs?take=100', 'GET', null, admin);
+    assert.equal(logsResponse.status, 200);
+    const logs = await logsResponse.json();
+    assert.ok(logs.some(item => item.path === '/api/users/staff-accounts/:id' && item.method === 'PATCH'));
+    assert.ok(!JSON.stringify(logs).includes('test-password-123'));
   } finally {
     const checkout = await db.checkoutRequest.findUnique({ where: { requestKey: `cashier-sale-${marker}` } });
     if (checkout?.transactionId) {

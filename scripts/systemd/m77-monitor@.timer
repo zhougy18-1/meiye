@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic local checks for store %i
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+Unit=m77-monitor@%i.service
+
+[Install]
+WantedBy=timers.target

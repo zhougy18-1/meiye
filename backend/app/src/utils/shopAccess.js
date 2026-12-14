@@ -76,7 +76,7 @@ export async function enforceShopAccess(request, reply, authenticate) {
   }
   const cleanPath = path.replace(/\/+$/, '');
   if (request.user.role === 'STYLIST') {
-    const allowed = (request.method === 'GET' && ['/api/appointments', '/api/packages/service-records'].includes(cleanPath))
+    const allowed = (request.method === 'GET' && ['/api/appointments', '/api/packages/service-records', '/api/staff/me'].includes(cleanPath))
       || (request.method === 'PATCH' && cleanPath === '/api/users/password');
     if (!allowed) return reply.code(403).send({ message: '权限不足，禁止访问此资源。' });
   }

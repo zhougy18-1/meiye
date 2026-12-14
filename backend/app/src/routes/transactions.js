@@ -44,6 +44,15 @@ async function claimCheckout(tx, request) {
 async function finishCheckout(tx, request, transactionId) {
   await tx.checkoutRequest.update({ where: { requestKey: request.body.requestKey }, data: { transactionId } });
 }
+async function lockCheckoutAppointment(tx, request) {
+  const id = request.body.appointmentId;
+  if (!id) return;
+  await tx.$queryRaw`SELECT id FROM Appointment WHERE id = ${id} FOR UPDATE`;
+  const appointment = await tx.appointment.findUnique({ where: { id } });
+  if (!appointment || appointment.status !== 'COMPLETED' || appointment.transactionId || (appointment.memberId || null) !== (request.body.memberId || null)) {
+    const error = new Error('预约未完成、已开单或客户不匹配，请刷新后核对'); error.statusCode = 409; throw error;
+  }
+}
 
 // 取卡的有效折扣率：自定义折扣卡用 customDiscountRate，否则用卡类型的折扣率。
 // 计费必须与展示折扣（同样优先 customDiscountRate）保持一致。
@@ -250,6 +259,7 @@ async function handleSmartCardPayment(request, reply, memberId, serviceIds, manu
   // 执行多卡支付事务
   const result = await prisma.$transaction(async (tx) => {
     await claimCheckout(tx, request);
+    await lockCheckoutAppointment(tx, request);
     // 原子扣减所有使用的卡余额
     for (const detail of paymentDetails) {
       await atomicDecrementBalance(tx, detail.cardId, detail.actualPaid);
@@ -274,6 +284,7 @@ async function handleSmartCardPayment(request, reply, memberId, serviceIds, manu
       data: {
         id: await generateUniqueId(tx.transaction),
         memberId: memberId,
+        staffId: request.body.staffId || null,
         customerName: customerName || null,
         summary: '项目消费',
         totalAmount: totalAmount.toNumber(),
@@ -295,6 +306,7 @@ async function handleSmartCardPayment(request, reply, memberId, serviceIds, manu
     });
 
     await finishCheckout(tx, request, newTransaction.id);
+    if (request.body.appointmentId) await tx.appointment.update({ where: { id: request.body.appointmentId }, data: { transactionId: newTransaction.id, status: 'BILLED' } });
     // 创建交易明细
     const transactionItems = Object.keys(serviceQuantities).map(serviceId => ({
       id: generateId(),
@@ -472,6 +484,7 @@ export default async function (fastify, opts) {
 
       const result = await prisma.$transaction(async (tx) => {
         await claimCheckout(tx, request);
+        await lockCheckoutAppointment(tx, request);
         let balanceSnapshot = null;
 
         if (cardUsed) {
@@ -523,7 +536,7 @@ export default async function (fastify, opts) {
         if (appointmentId) {
             await tx.appointment.update({
                 where: { id: appointmentId },
-                data: { status: 'COMPLETED' }
+                data: { status: 'BILLED' }
             });
         }
 
@@ -1044,6 +1057,7 @@ export default async function (fastify, opts) {
       });
 
       // 5.6 删除交易记录
+      await tx.appointment.updateMany({ where: { transactionId: transaction.id, status: 'BILLED' }, data: { status: 'COMPLETED' } });
       await tx.transaction.delete({
         where: { id: transactionId }
       });

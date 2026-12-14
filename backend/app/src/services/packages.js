@@ -24,7 +24,7 @@ function samePurchase(existing, input, actor) {
 }
 
 function sameUsage(existing, holdingId, input, actor) {
-  if (existing.holdingId !== holdingId || existing.usedBy !== actor.id || existing.staffId !== input.staffId || (existing.note || '') !== (input.note || '')) {
+  if (existing.holdingId !== holdingId || existing.usedBy !== actor.id || existing.staffId !== input.staffId || (existing.appointmentId || '') !== (input.appointmentId || '') || (existing.note || '') !== (input.note || '')) {
     throw new PackageError('此请求编号已用于另一笔扣次，请刷新后重试');
   }
 }
@@ -108,6 +108,13 @@ export function createPackageService(db) {
           if (!holding) throw new PackageError('次卡不存在', 404);
           const staff = input.staffId && await tx.staff.findUnique({ where: { id: input.staffId } });
           if (!staff || staff.status !== 'ACTIVE' || !staff.canPerformService) throw new PackageError('请选择在职美容师', 400);
+          if (input.appointmentId) {
+            await tx.$queryRaw`SELECT id FROM Appointment WHERE id = ${input.appointmentId} FOR UPDATE`;
+            const appointment = await tx.appointment.findUnique({ where: { id: input.appointmentId }, include: { services: { select: { id: true } } } });
+            if (!appointment || appointment.status !== 'COMPLETED' || (appointment.packageHoldingId && appointment.packageHoldingId !== holding.id) || appointment.memberId !== holding.memberId || appointment.assignedStaffId !== staff.id || !appointment.services.some(item => item.id === holding.plan.serviceId)) {
+              throw new PackageError('预约未完成，或客户、项目、美容师与套餐不匹配', 409);
+            }
+          }
           const now = new Date();
           if (holding.status !== 'ACTIVE') throw new PackageError('次卡已暂停，不能扣次');
           if (holding.expiresAt && holding.expiresAt <= now) throw new PackageError('次卡已过期，不能扣次');
@@ -122,7 +129,7 @@ export function createPackageService(db) {
           const usage = await tx.packageUsage.create({ data: {
             holdingId, requestKey: input.requestKey, usedBy: actor.id,
             usedByName: actor.username, staffId: staff.id, staffName: staff.name,
-            note: input.note || null,
+            appointmentId: input.appointmentId || null, note: input.note || null,
           } });
           const changed = await tx.packageHolding.updateMany({
             where: { id: holdingId, status: 'ACTIVE', remainingUses: { gt: 0 },
@@ -132,6 +139,7 @@ export function createPackageService(db) {
           if (changed.count !== 1) throw new PackageError('剩余次数不足或状态已变化，请刷新后重试');
           const updatedHolding = await tx.packageHolding.findUnique({ where: { id: holdingId }, select: { remainingUses: true } });
           const completedUsage = await tx.packageUsage.update({ where: { id: usage.id }, data: { remainingAfter: updatedHolding.remainingUses } });
+          if (input.appointmentId) await tx.appointment.update({ where: { id: input.appointmentId }, data: { status: 'BILLED', packageHoldingId: holding.id } });
           return { holding: await getHolding(holdingId, tx), usage: completedUsage };
         });
       } catch (error) {
@@ -159,6 +167,7 @@ export function createPackageService(db) {
           data: { remainingUses: { increment: 1 } },
         });
         if (restored.count !== 1) throw new PackageError('次数台账已变化，请刷新后重试');
+        if (usage.appointmentId) await tx.appointment.updateMany({ where: { id: usage.appointmentId, status: 'BILLED', transactionId: null }, data: { status: 'COMPLETED' } });
         return {
           holding: await getHolding(usage.holdingId, tx),
           usage: await tx.packageUsage.findUnique({ where: { id: usageId } }),

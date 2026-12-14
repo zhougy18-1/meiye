@@ -1,399 +1,132 @@
 <template>
-  <div class="page-content">
-    <!-- 头部区域 -->
-    <div class="page-header">
-      <h2 class="page-title">预约管理</h2>
-      <el-button v-if="userStore.userRole !== 'STYLIST'" type="primary" :icon="Plus" @click="handleAdd">新增预约</el-button>
+  <div class="appointment-page">
+    <header class="calendar-heading">
+      <div><h2>预约日历</h2><p>按美容师查看当天安排</p></div>
+      <el-button v-if="canEdit" type="primary" @click="openCreate()">新增预约</el-button>
+    </header>
+    <nav class="week-strip" aria-label="选择预约日期">
+      <button class="week-nav" aria-label="上一周" @click="moveWeek(-7)">‹</button>
+      <button v-for="day in weekDays" :key="day.key" :class="['day-button', { selected: day.key === selectedDate, today: day.key === today }]" @click="selectDate(day.key)">
+        <span>{{ day.weekday }}</span><strong>{{ day.day }}</strong><small>{{ day.key === today ? '今天' : day.month }}</small>
+      </button>
+      <button class="week-nav" aria-label="下一周" @click="moveWeek(7)">›</button>
+      <button class="today-button" @click="selectDate(today)">今天</button>
+    </nav>
+    <section class="status-strip" aria-label="预约状态筛选">
+      <button :class="{ active: !statusFilter }" @click="statusFilter = ''">全部 <strong>{{ appointments.length }}</strong></button>
+      <button v-for="item in statusOptions" :key="item.code" :class="{ active: statusFilter === item.code }" @click="statusFilter = statusFilter === item.code ? '' : item.code">
+        <i :class="`dot ${item.color}`"></i>{{ item.label }} <strong>{{ statusCounts[item.code] || 0 }}</strong>
+      </button>
+    </section>
+    <div v-if="loading" class="loading-note">正在加载预约…</div>
+    <div class="calendar-scroll" role="region" aria-label="美容师预约时间表" tabindex="0">
+      <div class="calendar-grid" :style="{ '--columns': columns.length }">
+        <div class="time-heading">时间</div>
+        <div v-for="column in columns" :key="column.id" class="staff-heading">
+          <strong>{{ column.name }}</strong><span>{{ column.position || '待分配' }} · {{ column.shift || '班次未设置' }}</span>
+        </div>
+        <div class="time-axis">
+          <div v-for="hour in hours" :key="hour" class="hour-label">{{ String(hour).padStart(2, '0') }}:00</div>
+        </div>
+        <div v-for="column in columns" :key="`body-${column.id}`" class="staff-column">
+          <div v-for="hour in hours" :key="hour" class="hour-line"></div>
+          <button v-for="item in itemsFor(column.id)" :key="item.id" :class="['booking-card', statusClass(item.status)]" :style="cardStyle(item)" @click="selected = item">
+            <strong>{{ item.customerName }}</strong><span>{{ item.customerPhone || '未填写电话' }}</span>
+            <span>{{ showTime(item.appointmentTime) }}–{{ item.endTime ? showTime(item.endTime) : '结束时间未标注' }}</span>
+            <span>{{ item.services.map(service => service.name).join('、') }}</span><em v-if="item.packageHoldingId">套餐卡</em>
+          </button>
+        </div>
+      </div>
     </div>
-
-    <div class="filter-container">
-      <el-form :inline="true" :model="filters" class="date-filter-form">
-        <el-form-item label="选择日期">
-          <el-date-picker
-            v-model="filters.dateRange"
-            type="daterange"
-            range-separator="至"
-            start-placeholder="开始日期"
-            end-placeholder="结束日期"
-            value-format="YYYY-MM-DD"
-            popper-class="appointment-date-popper"
-            @change="fetchAppointments"
-          />
-        </el-form-item>
-        <el-form-item>
-          <el-radio-group v-model="quickDate" @change="handleQuickDateChange">
-            <el-radio-button value="today">当日</el-radio-button>
-            <el-radio-button value="this_week">当周</el-radio-button>
-            <el-radio-button value="this_month">当月</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-      </el-form>
-    </div>
-
-    <!-- 表格区域 -->
-    <div class="table-container">
-      <el-table :data="appointments" v-loading="loading" stripe size="large" :default-sort="{prop: 'appointmentTime', order: 'ascending'}" empty-text="该时段没有预约，点击右上「+ 新增预约」开始登记">
-        <el-table-column label="预约日期" prop="appointmentTime" width="140" sortable>
-          <template #default="{ row }">
-            {{ formatDateInAppTimeZone(row.appointmentTime) }}
-          </template>
-        </el-table-column>
-        <el-table-column label="预约时间" prop="appointmentTime" width="120" sortable>
-          <template #default="{ row }">
-            {{ formatTimeInAppTimeZone(row.appointmentTime) }}
-          </template>
-        </el-table-column>
-        <el-table-column label="顾客信息" prop="customerName" width="200">
-          <template #default="{ row }">
-            <div>{{ row.customerName }}</div>
-            <div>{{ row.customerPhone }}</div>
-          </template>
-        </el-table-column>
-        <!-- P0 缺口补齐：新老客 / 来源渠道 / 床位，旧记录三字段为 NULL 时显示「未标注」。 -->
-        <el-table-column label="新老客" width="100">
-          <template #default="{ row }">{{ customerTypeText(row.customerType) }}</template>
-        </el-table-column>
-        <el-table-column label="来源渠道" width="120">
-          <template #default="{ row }">{{ sourceChannelText(row.sourceChannel) }}</template>
-        </el-table-column>
-        <el-table-column label="床位" width="90">
-          <template #default="{ row }">{{ bedText(row.bedId) }}</template>
-        </el-table-column>
-        <el-table-column label="预约项目" prop="services">
-          <template #default="{ row }">
-            {{ row.services.map(s => s.name).join(', ') }}
-          </template>
-        </el-table-column>
-        <el-table-column label="服务员工" prop="staff.name" width="120" />
-        <el-table-column label="状态" prop="status" width="120" align="center">
-          <template #default="{ row }">
-            <el-tag :type="appointmentStatusTagType(row.status)" effect="light">{{ appointmentStatusText(row.status) }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="userStore.userRole !== 'STYLIST'" label="操作" width="150" fixed="right" align="center">
-          <template #default="{ row }">
-            <el-button 
-              v-if="row.transactionId"
-              link 
-              type="info"
-              disabled
-            >
-              已结算
-            </el-button>
-            <el-button 
-              v-else-if="['CONFIRMED', 'COMPLETED'].includes(row.status)"
-              link 
-              type="success"
-              @click="goToCheckout(row)"
-            >
-              去结算
-            </el-button>
-             <el-dropdown trigger="click" @command="(cmd) => handleStatusCommand(cmd, row.id)">
-                <el-button type="primary" link>
-                  更改状态<el-icon class="el-icon--right"><arrow-down /></el-icon>
-                </el-button>
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item command="CONFIRMED" :disabled="row.status === 'CONFIRMED'">标记为已确认</el-dropdown-item>
-                    <el-dropdown-item command="COMPLETED" :disabled="row.status === 'COMPLETED'">标记为已完成</el-dropdown-item>
-                    <el-dropdown-item command="CANCELLED" :disabled="row.status === 'CANCELLED'">标记为已取消</el-dropdown-item>
-                    <el-dropdown-item command="NO_SHOW" :disabled="row.status === 'NO_SHOW'">标记为未到店</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
-          </template>
-        </el-table-column>
-      </el-table>
-    </div>
-
-    <!-- 新增/编辑表单 -->
-    <AppointmentForm ref="formComponent" @success="handleFormSuccess" />
+    <p class="calendar-hint">左右滑动查看其他美容师。历史预约未记录结束时间，按一小时兼容显示。</p>
+    <button v-if="canEdit" class="floating-add" aria-label="新增预约" @click="openCreate()">＋</button>
+    <AppointmentForm v-if="canEdit" ref="formComponent" @success="load" />
+    <el-dialog v-model="detailVisible" title="预约详情" width="min(520px, 95vw)">
+      <template v-if="selected">
+        <div class="details"><strong>{{ selected.customerName }}</strong><span>{{ selected.customerPhone || '未填写电话' }}</span>
+          <span>{{ selectedDate }} {{ showTime(selected.appointmentTime) }}–{{ selected.endTime ? showTime(selected.endTime) : '结束时间未标注' }}</span>
+          <span>{{ selected.services.map(service => service.name).join('、') }}</span>
+          <span>美容师：{{ selected.staff?.name || '未指定' }}</span><span>状态：{{ labelFor(selected.status) }}</span>
+          <el-tag v-if="selected.packageHoldingId">套餐卡</el-tag><span v-if="selected.notes">备注：{{ selected.notes }}</span>
+        </div>
+        <el-select v-if="canEdit && selected.status === 'COMPLETED' && !selected.packageHoldingId && matchingHoldings.length" v-model="chosenHolding" placeholder="选择本次使用的套餐" style="width:100%;margin-top:16px">
+          <el-option v-for="holding in matchingHoldings" :key="holding.id" :value="holding.id" :label="`${holding.planName}（剩余 ${holding.remainingUses} 次）`" />
+        </el-select>
+        <div v-if="canEdit" class="detail-actions">
+          <el-button v-if="nextState(selected.status)" type="primary" @click="advance">{{ nextState(selected.status).label }}</el-button>
+          <el-button v-if="canExpire(selected.status)" @click="expire">标记失效</el-button>
+          <el-button v-if="selected.status === 'COMPLETED' && (selected.packageHoldingId || chosenHolding)" type="success" :loading="redeeming" @click="redeemAppointment">套餐扣次</el-button>
+          <el-button v-if="selected.status === 'COMPLETED' && !selected.transactionId && !selected.packageHoldingId" type="success" @click="goToCheckout(selected)">去开单</el-button>
+        </div>
+      </template>
+    </el-dialog>
   </div>
 </template>
-
 <script setup>
-import { ref, reactive, onMounted } from 'vue';
-import { useUserStore } from '@/stores/user';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { useUserStore } from '@/stores/user';
 import { useTransactionStore } from '@/stores/transaction';
-import { useSystemStore } from '@/stores/system';
 import { getAppointments, updateAppointmentStatus } from '@/api/appointment.js';
-import { ElMessage } from 'element-plus';
-import { Plus, ArrowDown } from '@element-plus/icons-vue';
+import { getStaffList } from '@/api/staff.js';
+import { getPackageHoldings, redeemPackage } from '@/api/package.js';
+import request from '@/api/index.js';
 import AppointmentForm from '@/components/AppointmentForm.vue';
-import { appointmentStatusText, appointmentStatusTagType } from '@/utils/formatters.js';
-import { formatTimeInAppTimeZone, formatDateInAppTimeZone } from '@/utils/date.js';
-// 展示镜像：标签与「未标注」文案集中取自 constants/p0Gap.js，口径以后端为准。
-import { CUSTOMER_TYPE_LABELS, SOURCE_CHANNEL_LABELS, UNLABELLED_TEXT } from '@/constants/p0Gap.js';
-
-// --- 状态定义 ---
-const appointments = ref([]);
-const loading = ref(false);
-const userStore = useUserStore();
-const formComponent = ref(null);
-const router = useRouter();
-const transactionStore = useTransactionStore();
-const systemStore = useSystemStore();
-
-const customerTypeText = value => CUSTOMER_TYPE_LABELS[value] || UNLABELLED_TEXT;
-const sourceChannelText = value => SOURCE_CHANNEL_LABELS[value] || UNLABELLED_TEXT;
-const bedText = value => value || UNLABELLED_TEXT;
-
-const filters = reactive({
-  dateRange: [],
+const store = useUserStore(), router = useRouter(), transactions = useTransactionStore();
+const canEdit = computed(() => store.userRole !== 'STYLIST');
+const formComponent = ref(null), loading = ref(false), redeeming = ref(false);
+const selected = ref(null), appointments = ref([]), people = ref([]), statusFilter = ref('');
+const detailHoldings = ref([]), chosenHolding = ref(null);
+const matchingHoldings = computed(() => detailHoldings.value.filter(item => item.status === 'ACTIVE' && item.remainingUses > 0 && selected.value?.services.some(service => service.id === item.plan?.service?.id)));
+watch(selected, async item => { chosenHolding.value = null; detailHoldings.value = []; if (canEdit.value && item?.status === 'COMPLETED' && !item.packageHoldingId && item.memberId) { const holdings = await getPackageHoldings({ memberId: item.memberId }); if (selected.value?.id === item.id) detailHoldings.value = holdings; } });
+const detailVisible = computed({ get: () => !!selected.value, set: value => { if (!value) selected.value = null; } });
+const shopDateParts = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+const part = name => shopDateParts.find(item => item.type === name).value;
+const today = `${part('year')}-${part('month')}-${part('day')}`, selectedDate = ref(today);
+const addDays = (key, n) => { const d = new Date(`${key}T12:00:00Z`); d.setUTCDate(d.getUTCDate()+n); return d.toISOString().slice(0,10); };
+const weekDays = computed(() => { const day = new Date(`${selectedDate.value}T12:00:00Z`).getUTCDay(); const monday = addDays(selectedDate.value, -(day || 7) + 1); return Array.from({length:7}, (_, i) => { const key = addDays(monday,i), date = new Date(`${key}T12:00:00Z`); return { key, weekday: ['日','一','二','三','四','五','六'][date.getUTCDay()], day: date.getUTCDate(), month: `${date.getUTCMonth()+1}月` }; }); });
+const hours = Array.from({length:16},(_, i)=>i+8);
+const statusOptions = [{code:'PENDING',label:'待确认',color:'amber'},{code:'CONFIRMED',label:'生效中',color:'blue'},{code:'ARRIVED',label:'已到店',color:'cyan'},{code:'IN_SERVICE',label:'服务中',color:'purple'},{code:'COMPLETED',label:'已完成',color:'green'},{code:'BILLED',label:'已开单',color:'gray'},{code:'EXPIRED',label:'已失效',color:'red'}];
+const normalized = status => ['CANCELLED','NO_SHOW'].includes(status) ? 'EXPIRED' : status;
+const statusCounts = computed(() => appointments.value.reduce((acc,item) => { const key=normalized(item.status); acc[key]=(acc[key]||0)+1; return acc; }, {}));
+const columns = computed(() => {
+  const visible = [...people.value];
+  for (const item of appointments.value) {
+    if (item.staff && !visible.some(person => person.id === item.staff.id)) visible.push({ ...item.staff, position: '历史员工' });
+  }
+  return canEdit.value ? [{ id:'unassigned', name:'未指定美容师' }, ...visible] : visible;
 });
-const quickDate = ref('this_week');
-
-// --- API 调用 ---
-const fetchAppointments = async () => {
-  if (!filters.dateRange || filters.dateRange.length !== 2) {
-    appointments.value = [];
-    return;
-  }
-  loading.value = true;
-  try {
-    const params = {
-      startDate: filters.dateRange[0],
-      endDate: filters.dateRange[1],
-    };
-    appointments.value = await getAppointments(params);
-  } finally {
-    loading.value = false;
-  }
-};
-
-const handleQuickDateChange = (value) => {
-  const today = new Date();
-  let start, end;
-
-  switch (value) {
-    case 'today':
-      start = today;
-      end = today;
-      break;
-    case 'this_week': {
-      const dayOfWeek = today.getDay();
-      const diff = today.getDate() - dayOfWeek + (dayOfWeek === 0 ? -6 : 1);
-      start = new Date(today.setDate(diff));
-      end = new Date(start);
-      end.setDate(start.getDate() + 6);
-      break;
-    }
-    case 'this_month':
-      start = new Date(today.getFullYear(), today.getMonth(), 1);
-      end = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-      break;
-  }
-
-  const formatDate = (d) => d.toISOString().split('T')[0];
-  filters.dateRange = [formatDate(start), formatDate(end)];
-
-  fetchAppointments();
-};
-
-onMounted(() => {
-  handleQuickDateChange('this_week');
-});
-
-// --- 事件处理 ---
-const handleAdd = () => {
-  const initialDate = filters.dateRange.length > 0 ? new Date(filters.dateRange[0]) : new Date();
-  formComponent.value.open(initialDate);
-};
-
-const handleFormSuccess = () => {
-  fetchAppointments();
-  // 核心修改：在表单成功后，刷新当日预约数
-  if (userStore.userRole !== 'STYLIST') systemStore.fetchTodayAppointmentCount();
-};
-
-const handleStatusCommand = async (command, id) => {
-  try {
-    await updateAppointmentStatus(id, command);
-    ElMessage.success('状态更新成功');
-    fetchAppointments(); 
-    // 核心修改：在状态改变后，也刷新当日预约数
-    systemStore.fetchTodayAppointmentCount();
-  } catch {
-    // api/index.js 已处理
-  }
-};
-
-const goToCheckout = (appointment) => {
-  const checkoutData = {
-    appointmentId: appointment.id,
-    memberId: appointment.member?.id,
-    customerName: appointment.customerName,
-    customerPhone: appointment.customerPhone,
-    serviceIds: appointment.services.map(s => s.id),
-    assignedStaffId: appointment.staff?.id || null,
-  };
-  transactionStore.setAppointmentToCheckout(checkoutData);
-  router.push('/transactions');
-};
+const itemsFor = id => appointments.value.filter(item => (item.assignedStaffId || 'unassigned') === id && (!statusFilter.value || normalized(item.status) === statusFilter.value));
+const labelFor = status => statusOptions.find(item => item.code === normalized(status))?.label || status;
+const statusClass = status => statusOptions.find(item => item.code === normalized(status))?.color || 'gray';
+const timeParts = value => { const parts = new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Shanghai'}).formatToParts(new Date(value)); return Number(parts.find(x=>x.type==='hour').value)*60+Number(parts.find(x=>x.type==='minute').value); };
+const showTime = value => new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Shanghai'}).format(new Date(value));
+const cardStyle = item => { const start=timeParts(item.appointmentTime), end=item.endTime ? timeParts(item.endTime) : start+60; return { top:`${Math.max(0,(start-480)*160/60)}px`, height:`${Math.max(76,(end-start)*160/60-3)}px` }; };
+async function load() { loading.value=true; try { appointments.value=await getAppointments({startDate:selectedDate.value,endDate:selectedDate.value}); } finally { loading.value=false; } }
+async function loadStaff() { if (canEdit.value) people.value=(await getStaffList({status:'ACTIVE'})).filter(p=>p.canPerformService); else { const me=await request({url:'/staff/me'}); people.value=me?[me]:[]; } }
+function selectDate(key) { selectedDate.value=key; load(); }
+function moveWeek(n) { selectDate(addDays(selectedDate.value,n)); }
+function openCreate() { formComponent.value?.open(new Date(`${selectedDate.value}T12:00:00`)); }
+const flows = {PENDING:{code:'CONFIRMED',label:'确认预约'},CONFIRMED:{code:'ARRIVED',label:'标记已到店'},ARRIVED:{code:'IN_SERVICE',label:'开始服务'},IN_SERVICE:{code:'COMPLETED',label:'完成服务'}};
+const nextState = status => flows[status];
+const canExpire = status => ['PENDING','CONFIRMED','ARRIVED'].includes(status);
+async function setStatus(status) { await updateAppointmentStatus(selected.value.id,status); selected.value=null; await load(); }
+async function advance() { await setStatus(nextState(selected.value.status).code); }
+async function expire() { await ElMessageBox.confirm('确定将这条预约标记为失效？','确认操作'); await setStatus('EXPIRED'); }
+async function redeemAppointment() {
+  const item=selected.value;
+  if (!item.assignedStaffId) return ElMessage.warning('该预约未指定美容师，不能直接扣次');
+  await ElMessageBox.confirm('确认使用预约关联套餐扣除 1 次？','套餐扣次');
+  const storageKey=`m77-appointment-redeem-${item.id}`;
+  const key=sessionStorage.getItem(storageKey)||crypto.randomUUID(); sessionStorage.setItem(storageKey,key);
+  redeeming.value=true;
+  try { await redeemPackage(item.packageHoldingId || chosenHolding.value,{requestKey:key,staffId:item.assignedStaffId,appointmentId:item.id}); sessionStorage.removeItem(storageKey); selected.value=null; ElMessage.success('扣次成功'); await load(); }
+  finally { redeeming.value=false; }
+}
+function goToCheckout(item) { transactions.setAppointmentToCheckout({appointmentId:item.id,memberId:item.member?.id,customerName:item.customerName,customerPhone:item.customerPhone,serviceIds:item.services.map(s=>s.id),assignedStaffId:item.assignedStaffId}); selected.value=null; router.push('/transactions'); }
+onMounted(async()=>{ await Promise.all([loadStaff(),load()]); });
 </script>
-
 <style scoped>
-.page-content { display: flex; flex-direction: column; gap: 20px; }
-.page-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e4e7ed; padding-bottom: 15px; }
-.page-title { font-size: 22px; margin: 0; color: #303133; }
-.filter-container { padding: 15px 20px; background-color: #fafafa; border-radius: 6px; }
-.table-container { border: 1px solid #e4e7ed; border-radius: 4px; overflow: hidden; }
-
-.date-filter-form {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 20px;
-}
-.date-filter-form .el-form-item {
-  display: flex;
-  align-items: center;
-  margin-bottom: 0;
-}
-
-@media (max-width: 768px) {
-  .filter-container {
-    padding: 10px 15px;
-    overflow: hidden;
-  }
-  .date-filter-form {
-    flex-direction: column;
-    gap: 10px;
-    width: 100%;
-  }
-  .date-filter-form :deep(.el-form-item) {
-    width: 100% !important;
-    margin-right: 0 !important;
-  }
-  .date-filter-form :deep(.el-date-editor) {
-    width: 100% !important;
-    max-width: 100% !important;
-  }
-  .date-filter-form :deep(.el-radio-group) {
-    width: 100%;
-    display: flex;
-  }
-  .date-filter-form :deep(.el-radio-button) {
-    flex: 1;
-  }
-  .date-filter-form :deep(.el-radio-button__inner) {
-    width: 100%;
-  }
-}
-</style>
-
-<style>
-/* 移动端日期范围选择器弹窗样式 - 必须是非scoped因为弹窗渲染在body */
-@media (max-width: 768px) {
-  .appointment-date-popper.el-popper {
-    width: calc(100vw - 60px) !important;
-    max-width: calc(100vw - 60px) !important;
-    left: 30px !important;
-    right: 30px !important;
-    border-radius: 12px !important;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12) !important;
-    overflow: hidden !important;
-    border: none !important;
-  }
-  .appointment-date-popper .el-picker-panel.el-date-range-picker {
-    width: 100% !important;
-    max-width: 100% !important;
-  }
-  .appointment-date-popper .el-picker-panel__body-wrapper {
-    display: flex !important;
-    flex-direction: column !important;
-    width: 100% !important;
-  }
-  .appointment-date-popper .el-picker-panel__body {
-    width: 100% !important;
-  }
-  .appointment-date-popper .el-date-range-picker__content {
-    display: block !important;
-    width: 100% !important;
-    padding: 12px 8px !important;
-    box-sizing: border-box !important;
-  }
-  .appointment-date-popper .el-date-range-picker__content.is-left {
-    border-right: none !important;
-    border-bottom: 1px solid #f0f0f0 !important;
-    padding-bottom: 16px !important;
-  }
-  .appointment-date-popper .el-date-range-picker__content.is-right {
-    padding-top: 12px !important;
-  }
-  /* 头部月份导航 */
-  .appointment-date-popper .el-date-range-picker__header {
-    display: flex !important;
-    justify-content: center !important;
-    align-items: center !important;
-    padding: 4px 0 12px !important;
-    gap: 8px !important;
-  }
-  .appointment-date-popper .el-date-range-picker__header button {
-    padding: 6px 10px !important;
-    border-radius: 8px !important;
-    background: #f5f7fa !important;
-    border: none !important;
-    transition: background 0.2s !important;
-  }
-  .appointment-date-popper .el-date-range-picker__header button:active {
-    background: #e4e7ed !important;
-  }
-  .appointment-date-popper .el-date-range-picker__header div {
-    font-size: 16px !important;
-    font-weight: 600 !important;
-    color: #303133 !important;
-  }
-  /* 日期表格容器 - 使用缩放适配屏幕 */
-  .appointment-date-popper .el-picker-panel__content {
-    transform: scale(0.72) !important;
-    transform-origin: top left !important;
-    margin-right: -28% !important;
-    margin-bottom: -80px !important;
-  }
-  /* 日历表格 */
-  .appointment-date-popper .el-date-table {
-    width: 100% !important;
-  }
-  .appointment-date-popper .el-date-table th {
-    font-size: 13px !important;
-    font-weight: 500 !important;
-    color: #909399 !important;
-    padding: 8px 0 !important;
-  }
-  .appointment-date-popper .el-date-table td {
-    padding: 3px 0 !important;
-  }
-  .appointment-date-popper .el-date-table-cell {
-    height: 40px !important;
-  }
-  .appointment-date-popper .el-date-table-cell__text {
-    width: 36px !important;
-    height: 36px !important;
-    line-height: 36px !important;
-    font-size: 15px !important;
-    border-radius: 50% !important;
-    transition: background 0.2s !important;
-  }
-  /* 选中和范围样式 */
-  .appointment-date-popper .el-date-table td.in-range .el-date-table-cell {
-    background-color: #e6f4ff !important;
-  }
-  .appointment-date-popper .el-date-table td.start-date .el-date-table-cell__text,
-  .appointment-date-popper .el-date-table td.end-date .el-date-table-cell__text {
-    background-color: #409eff !important;
-    color: #fff !important;
-    box-shadow: 0 2px 8px rgba(64, 158, 255, 0.4) !important;
-  }
-  .appointment-date-popper .el-date-table td.today .el-date-table-cell__text {
-    color: #409eff !important;
-    font-weight: 700 !important;
-    border: 2px solid #409eff !important;
-    line-height: 32px !important;
-  }
-  /* 禁用日期样式 */
-  .appointment-date-popper .el-date-table td.disabled .el-date-table-cell__text {
-    color: #c0c4cc !important;
-  }
-}
+.appointment-page{display:grid;gap:16px;padding-bottom:70px}.calendar-heading{display:flex;justify-content:space-between;align-items:center;gap:16px}.calendar-heading h2{margin:0;font-size:23px}.calendar-heading p,.calendar-hint{margin:5px 0 0;color:#737b7e;font-size:13px}.week-strip,.status-strip{display:flex;gap:6px;align-items:center;overflow-x:auto;padding:5px 0}.week-strip button,.status-strip button{font:inherit;border:0;cursor:pointer;background:#fff;color:#394648}.day-button{min-width:62px;padding:7px;border-radius:9px;display:grid;gap:2px;justify-items:center}.day-button span,.day-button small{font-size:12px}.day-button strong{font-size:18px}.day-button.selected{background:#254b4d;color:#fff}.day-button.today:not(.selected){box-shadow:inset 0 0 0 1px #c6a878}.week-nav,.today-button{padding:8px;white-space:nowrap}.week-nav{font-size:24px!important}.status-strip button{padding:8px 10px;border-radius:20px;white-space:nowrap;font-size:13px}.status-strip button.active{background:#e1efeb;color:#174d49}.status-strip strong{margin-left:3px}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px}.calendar-scroll{overflow:auto;max-height:70vh;border:1px solid #dce4e1;border-radius:10px;background:white}.calendar-grid{display:grid;grid-template-columns:64px repeat(var(--columns),minmax(155px,1fr));min-width:max-content}.time-heading,.staff-heading{position:sticky;top:0;z-index:4;background:#f3f7f5;border-bottom:1px solid #dce4e1;padding:10px}.time-heading{left:0;z-index:6}.staff-heading{display:grid;gap:4px;border-left:1px solid #dce4e1}.staff-heading span{font-size:12px;color:#6a7974}.time-axis{position:sticky;left:0;z-index:3;background:#fff}.hour-label{height:160px;box-sizing:border-box;border-bottom:1px solid #edf1ef;padding:4px;color:#728079;font-size:12px}.staff-column{position:relative;border-left:1px solid #e4ebe8}.hour-line{height:160px;box-sizing:border-box;border-bottom:1px solid #edf1ef}.booking-card{position:absolute;left:4px;right:4px;text-align:left;border:0;border-left:3px solid currentColor;border-radius:6px;padding:5px 7px;display:flex;flex-direction:column;gap:1px;overflow:hidden;cursor:pointer;font-size:11px;line-height:1.25}.booking-card strong{font-size:13px}.booking-card span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.booking-card em{font-style:normal;font-size:10px}.amber{background:#fff1d3;color:#8a5a0c}.blue{background:#e1edfd;color:#315f9b}.cyan{background:#def3f0;color:#25746d}.purple{background:#eee6fb;color:#70519a}.green{background:#e4f3e7;color:#3d7750}.gray{background:#e9eeec;color:#5b6864}.red{background:#fbe8e5;color:#a44e43}.details{display:grid;gap:10px}.details strong{font-size:20px}.detail-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}.detail-actions :deep(.el-button+.el-button){margin-left:0}.floating-add{display:none}.loading-note{color:#697b74}.calendar-hint{margin-top:0}@media(max-width:767px){.calendar-heading>button{display:none}.calendar-grid{grid-template-columns:48px repeat(var(--columns),155px)}.time-heading{padding:8px 4px}.hour-label{font-size:11px}.day-button{min-width:43px}.week-strip{gap:1px}.today-button{font-size:12px!important}.floating-add{display:block;position:fixed;z-index:10;right:18px;bottom:78px;width:56px;height:56px;border-radius:50%;border:0;background:#254b4d;color:white;font-size:32px;box-shadow:0 4px 14px #183b3b55}.calendar-scroll{max-height:66vh}}
 </style>

@@ -226,6 +226,8 @@ model Appointment {
   customerName    String
   customerPhone   String
   appointmentTime DateTime
+  endTime         DateTime?
+  packageHoldingId String?          @db.VarChar(191)
   assignedStaffId String?
   status          AppointmentStatus @default(PENDING)
   notes           String?
@@ -246,6 +248,7 @@ model Appointment {
   @@index([customerPhone])
   @@index([appointmentTime, status])
   @@index([appointmentTime, assignedStaffId])
+  @@index([packageHoldingId])
   // 支撑「同床位同时段不可重复占用」查询。
   @@index([appointmentTime, bedId])
 }
@@ -253,6 +256,7 @@ model Appointment {
 model User {
   id            String         @id @default(cuid())
   username      String         @unique
+  phone         String?        @unique @db.VarChar(11)
   password      String
   active        Boolean        @default(true)
   authVersion   Int            @default(0)
@@ -261,6 +265,33 @@ model User {
   staffId       String?        @unique
   refreshTokens RefreshToken[]
   staff         Staff?         @relation(fields: [staffId], references: [id])
+}
+
+model LoginCode {
+  id         String    @id @default(cuid())
+  userId     String    @db.VarChar(191)
+  phoneHash  String    @db.VarChar(64)
+  ipHash     String    @db.VarChar(64)
+  codeHash   String    @db.VarChar(64)
+  attempts   Int       @default(0)
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime
+  consumedAt DateTime?
+  @@index([phoneHash, createdAt])
+  @@index([ipHash, createdAt])
+}
+
+model ActionLog {
+  id         String   @id @default(cuid())
+  actorId    String   @db.VarChar(191)
+  actorName  String   @db.VarChar(100)
+  actorRole  String   @db.VarChar(32)
+  method     String   @db.VarChar(8)
+  path       String   @db.VarChar(255)
+  statusCode Int
+  occurredAt DateTime @default(now())
+  @@index([occurredAt])
+  @@index([actorId, occurredAt])
 }
 
 model RefreshToken {
@@ -350,7 +381,11 @@ enum StaffStatus {
 enum AppointmentStatus {
   PENDING
   CONFIRMED
+  ARRIVED
+  IN_SERVICE
   COMPLETED
+  BILLED
+  EXPIRED
   CANCELLED
   NO_SHOW
 }
@@ -461,6 +496,7 @@ model PackageUsage {
   staffId        String?        @db.VarChar(191)
   staffName      String?        @db.VarChar(191)
   remainingAfter Int?
+  appointmentId  String?        @db.VarChar(191)
   note           String?        @db.VarChar(500)
   reversedAt     DateTime?
   reversedBy     String?
@@ -470,6 +506,7 @@ model PackageUsage {
 
   @@index([holdingId, usedAt])
   @@index([staffId, usedAt])
+  @@index([appointmentId])
 }
 
 // P0 缺口补齐：独立套餐退款/作废审计台账（依赖待决 Q-01/Q-02/Q-03/Q-04）。
