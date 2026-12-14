@@ -11,8 +11,14 @@ set -a
 source "$config"
 source "$backup_config"
 set +a
-: "${PORT:?Missing port}" "${DATABASE_URL:?Missing database URL}" "${BACKUP_DIR:?Missing backup directory}" "${BACKUP_RECIPIENT_CERT:?Missing backup certificate}"
+: "${PORT:?Missing port}" "${DATABASE_URL:?Missing database URL}" "${BACKUP_DIR:?Missing backup directory}" "${BACKUP_RECIPIENT_CERT:?Missing backup certificate}" "${BACKUP_SIGN_CERT:?Missing signing certificate}" "${BACKUP_SIGN_KEY:?Missing signing key}"
 [[ -f "$BACKUP_RECIPIENT_CERT" ]] || { echo 'Missing backup certificate file' >&2; exit 1; }
+[[ -f "$BACKUP_SIGN_CERT" && -f "$BACKUP_SIGN_KEY" ]] || { echo 'Missing signing certificate or key file' >&2; exit 1; }
+cert_pub=$(openssl x509 -in "$BACKUP_SIGN_CERT" -pubkey -noout)
+key_pub=$(openssl pkey -in "$BACKUP_SIGN_KEY" -passin pass: -pubout)
+[[ "$cert_pub" == "$key_pub" ]] || { echo 'Signing certificate and key do not match' >&2; exit 1; }
+recipient_pub=$(openssl x509 -in "$BACKUP_RECIPIENT_CERT" -pubkey -noout)
+[[ "$cert_pub" != "$recipient_pub" ]] || { echo 'Signing and recovery keys must differ' >&2; exit 1; }
 [[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT > 0 && PORT < 65536 )) || { echo 'Invalid port' >&2; exit 1; }
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT

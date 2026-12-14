@@ -29,11 +29,13 @@ import bookingRoutes from './routes/booking.js';
 import packagesRoutes from './routes/packages.js';
 import smsNotificationRoutes from './routes/smsNotifications.js';
 import memberMigrationRoutes from './routes/memberMigrations.js';
+import wechatMockRoutes from './routes/wechatMock.js';
 import tokenCleaner from './utils/tokenCleaner.js';
 import smsDispatcher from './utils/smsDispatcher.js';
 import prisma from './db/prisma.js';
 import { credentialVersion, isConfiguredShopAccount } from './utils/shopIdentity.js';
 import { enforceShopAccess, maskManagerPayload } from './utils/shopAccess.js';
+import { beginActionAudit, finishActionAudit } from './services/actionAudit.js';
 
 // Fastify 5.12 起数字跳数一律按不信任处理（校验不了直连的对端），填数字等于没开：
 // 生产环境拿不到 https 协议，Secure 的 session cookie 不下发，登录不了。宁可启动时报错
@@ -184,14 +186,25 @@ fastify.addHook('onSend', async (request, reply, payload) => {
   return maskManagerPayload(request.user?.role, payload);
 });
 
-// Record operation metadata only: never request bodies, query strings or tokens.
-fastify.addHook('onResponse', async (request, reply) => {
-  if (!request.user?.id || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return;
-  const path = (request.routeOptions?.url || '').split('?')[0];
-  if (!path.startsWith('/api/') || path.startsWith('/api/auth/') || path.startsWith('/api/public/')) return;
+// Persist an intent before running a mutation. If completion recording fails,
+// the durable pending record remains available for investigation.
+fastify.addHook('preHandler', async (request, reply) => {
   try {
-    await prisma.actionLog.create({ data: { actorId: request.user.id, actorName: request.user.username, actorRole: request.user.role, method: request.method, path: path.slice(0,255), statusCode: reply.statusCode } });
-  } catch (error) { request.log.error({ err: error }, '操作日志写入失败'); }
+    request.actionAudit = await beginActionAudit(prisma, request);
+  } catch (error) {
+    request.log.error({ err: error }, '操作日志初始化失败，拒绝执行');
+    return reply.code(503).send({ message: '操作日志不可用，请稍后重试' });
+  }
+});
+fastify.addHook('onSend', async (request, reply, payload) => {
+  try {
+    // Authenticated requests rejected before preHandler did not mutate data,
+    // but should still leave a record of the denied operation.
+    if (!request.actionAudit && reply.statusCode >= 400) request.actionAudit = await beginActionAudit(prisma, request);
+    await finishActionAudit(prisma, request.actionAudit, reply, payload);
+  }
+  catch (error) { request.log.error({ err: error, auditId: request.actionAudit?.id }, '操作日志未完成，请核查'); }
+  return payload;
 });
 
 // --- RBAC 角色权限校验装饰器 ---
@@ -268,6 +281,14 @@ fastify.get('/api/health', async (request, reply) => {
 // 认证路由 - 防暴力破解限流在 auth.js 内 per-route 配置
 // （register 选项里的 config.rateLimit 不会下沉到 plugin 内的路由，必须挂在每个路由上）
 fastify.register(authRoutes, { prefix: '/api/auth' });
+
+if (process.env.NODE_ENV === 'test' && process.env.WECHAT_MOCK_ENABLED === 'true') {
+  const dbUrl = new URL(process.env.DATABASE_URL || '');
+  if (!['127.0.0.1', 'localhost'].includes(dbUrl.hostname) || !/(?:^|[_-])test(?:$|[_-])/i.test(dbUrl.pathname)) {
+    throw new Error('微信模拟仅允许连接本机隔离测试库');
+  }
+  fastify.register(wechatMockRoutes, { prefix: '/api/test/wechat' });
+}
 
 // 基础访问权限
 fastify.register(memberRoutes, { prefix: '/api/members', ...generalAccess });

@@ -43,6 +43,12 @@ async function claimCheckout(tx, request) {
 }
 async function finishCheckout(tx, request, transactionId) {
   await tx.checkoutRequest.update({ where: { requestKey: request.body.requestKey }, data: { transactionId } });
+  const sale = await tx.transaction.findUnique({ where: { id: transactionId } });
+  await tx.actionLog.create({ data: {
+    actorId: request.user.id, actorName: request.user.username, actorRole: request.user.role,
+    method: 'POST', path: 'business:checkout', statusCode: 200, targetType: 'transaction', targetId: transactionId,
+    afterState: { memberId: sale.memberId, paymentMethod: sale.paymentMethod, totalAmount: sale.totalAmount.toString(), actualPaidAmount: sale.actualPaidAmount.toString() }, completedAt: new Date(),
+  } });
 }
 async function lockCheckoutAppointment(tx, request) {
   const id = request.body.appointmentId;
@@ -347,7 +353,7 @@ export default async function (fastify, opts) {
   // --- 创建一笔新消费 (手动选卡或非会员) ---
   fastify.post('/', { schema: createTransactionSchema }, async (request, reply) => {
     request.checkoutHash = createHash('sha256').update(JSON.stringify(canonical(request.body))).digest('hex');
-    if (await replayCheckout(request, reply)) return;
+    if (await replayCheckout(request, reply)) return reply;
     try {
     const {
       memberId,
@@ -563,7 +569,7 @@ export default async function (fastify, opts) {
 
       return finalResult;
     } catch (error) {
-      if (error.code === 'P2002' && await replayCheckout(request, reply)) return;
+      if (error.code === 'P2002' && await replayCheckout(request, reply)) return reply;
       throw error;
     }
 

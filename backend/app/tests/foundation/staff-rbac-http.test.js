@@ -59,6 +59,8 @@ test('staff access is scoped, cashier cannot use reports or refund, disabled ses
     assert.equal(logsResponse.status, 200);
     const logs = await logsResponse.json();
     assert.ok(logs.some(item => item.path === '/api/users/staff-accounts/:id' && item.method === 'PATCH'));
+    const change = logs.find(item => item.targetId === user.id && item.beforeState?.active === true && item.afterState?.active === false);
+    assert.ok(change?.completedAt);
     assert.ok(!JSON.stringify(logs).includes('test-password-123'));
   } finally {
     const checkout = await db.checkoutRequest.findUnique({ where: { requestKey: `cashier-sale-${marker}` } });

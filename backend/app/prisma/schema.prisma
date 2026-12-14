@@ -290,6 +290,11 @@ model ActionLog {
   path       String   @db.VarChar(255)
   statusCode Int
   occurredAt DateTime @default(now())
+  targetType String?  @db.VarChar(64)
+  targetId   String?  @db.VarChar(191)
+  beforeState Json?
+  afterState Json?
+  completedAt DateTime?
   @@index([occurredAt])
   @@index([actorId, occurredAt])
 }
@@ -530,4 +535,39 @@ model PackageRefundAudit {
   @@index([holdingId, occurredAt])
   @@index([occurredAt])
   @@index([action])
+}
+
+// Test-only mock identities and deliveries. The HTTP routes are never mounted outside test mode.
+model WechatMockBinding {
+  memberId String @id @db.VarChar(191)
+  mockOpenId String @unique @db.VarChar(191)
+  createdAt DateTime @default(now())
+}
+model WechatMockTicket {
+  id String @id @default(cuid())
+  tokenHash String @unique @db.VarChar(64)
+  memberId String @db.VarChar(191)
+  mockOpenId String @db.VarChar(191)
+  expiresAt DateTime
+  consumedAt DateTime?
+  @@index([memberId])
+}
+model WechatMockGrant {
+  id String @id @default(cuid())
+  memberId String @db.VarChar(191)
+  mockOpenId String @db.VarChar(191)
+  expiresAt DateTime
+  consumedAt DateTime?
+  @@index([memberId, expiresAt])
+}
+model WechatMockDelivery {
+  id String @id @default(cuid())
+  requestKey String @unique @db.VarChar(128)
+  memberId String @db.VarChar(191)
+  appointmentId String @db.VarChar(191)
+  simulatedFailure Boolean
+  outcome String @db.VarChar(32)
+  grantId String? @db.VarChar(191)
+  createdAt DateTime @default(now())
+  @@index([memberId, createdAt])
 }

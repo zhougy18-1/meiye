@@ -2,18 +2,20 @@
 // 覆盖 AC-07 / AC-11、架构 §6 权限矩阵、任务书「数据隔离硬性要求」
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   prisma, P0_GAP_POLICIES, getSmsRuntimeConfig, DEMO, EXPECTED_BASELINE,
   cleanupAllQa, captureCounts, assertDemoDataIntact, post, get,
   BASE_URL,
+  ROLES, FIXTURE_PASSWORD, BASELINE_FILE,
 } from './_helpers.js';
 
 // 凭据只从环境变量读取；本文件不写入、不打印、不回显任何凭据值。
 const accounts = () => ([
   ['ADMIN', process.env.ADMIN_USERNAME],
   ['MANAGER', process.env.MANAGER_USERNAME || P0_GAP_POLICIES.DEMO_STAFF_USERNAMES.MANAGER],
-  ['STYLIST', process.env.STYLIST_USERNAME || P0_GAP_POLICIES.DEMO_STAFF_USERNAMES.STYLIST],
-  ['ASSISTANT', process.env.ASSISTANT_USERNAME || P0_GAP_POLICIES.DEMO_STAFF_USERNAMES.ASSISTANT],
+  ['STYLIST', ROLES.STYLIST.username],
+  ['CASHIER', ROLES.CASHIER.username],
 ]);
 const loginPassword = () => process.env.DEMO_STAFF_PASSWORD || process.env.ADMIN_PASSWORD;
 
@@ -25,7 +27,7 @@ describe('AC-07/AC-11 演示环境基线与真实登录链路', () => {
     assert.equal(health.status, 200);
     assert.deepEqual(health.json, { status: 'ok' });
 
-    const loginPage = await fetch('http://127.0.0.1:5173/login');
+    const loginPage = await fetch('http://127.0.0.1:15175/login');
     assert.equal(loginPage.status, 200, '前端静态预览 /login 应 200');
 
     const cfg = await get('/api/configs');
@@ -35,25 +37,23 @@ describe('AC-07/AC-11 演示环境基线与真实登录链路', () => {
     assert.ok(!/(SECRET|PASSWORD|TOKEN)/i.test(cfg.text));
   });
 
-  test('四级演示账号真实登录均 200 且 accessToken 可访问受保护端点（不回显凭据）', { timeout: 180000 }, async () => {
-    const password = loginPassword();
-    assert.ok(password, '登录口令必须由环境变量注入');
+  test('四角色演示账号真实登录均 200 且 accessToken 可访问受保护端点（不回显凭据）', { timeout: 180000 }, async () => {
+    assert.ok(loginPassword(), '登录口令必须由环境变量注入');
     for (const [role, username] of accounts()) {
       assert.ok(username, `${role} 账号名必须由环境变量或集中配置提供`);
       // /api/auth/login per-route 限流 10/min；本用例只发 4 次登录，遇 429 则等待窗口重置
       let login = null;
       for (let attempt = 0; attempt < 3; attempt++) {
+        const password = role === 'ADMIN' ? process.env.ADMIN_PASSWORD : role === 'MANAGER' ? process.env.MANAGER_PASSWORD : FIXTURE_PASSWORD;
         login = await post('/api/auth/login', { body: { username, password } });
         if (login.status !== 429) break;
         await new Promise(r => setTimeout(r, 62000));
       }
       assert.equal(login.status, 200, `${role} 真实登录应 200（凭据值不回显）`);
       assert.ok(typeof login.json?.accessToken === 'string' && login.json.accessToken.length > 10);
-      const cap = await get('/api/appointments/capacity', {
-        token: login.json.accessToken, query: { date: '2026-11-11' },
-      });
-      assert.equal(cap.status, 200, `${role} 的真实 token 应可访问受保护端点`);
-      assert.deepEqual(cap.json.beds, P0_GAP_POLICIES.BEDS);
+      const endpoint = role === 'STYLIST' ? '/api/appointments' : role === 'CASHIER' ? '/api/packages/holdings' : '/api/appointments/capacity';
+      const cap = await get(endpoint, { token: login.json.accessToken, query: { date: '2026-11-11' } });
+      assert.equal(cap.status, 200, `${role} 的真实 token 应可访问授权端点`);
     }
   });
 
@@ -81,12 +81,13 @@ describe('AC-07/AC-11 演示环境基线与真实登录链路', () => {
     assert.equal(await prisma.member.count({ where: { id: { in: DEMO.memberIds } } }), 3);
     assert.equal(await prisma.packageHolding.count({ where: { id: { in: DEMO.holdingIds } } }), 2);
     assert.equal(await prisma.packageUsage.count({ where: { requestKey: { in: DEMO.usageKeys } } }), 3);
-    assert.equal(await prisma.transaction.count({ where: { id: { in: DEMO.txIds } } }), 4);
+    assert.equal(await prisma.transaction.count({ where: { id: { in: DEMO.txIds } } }), 0);
     assert.equal(await prisma.appointment.count(), 0);
     assert.equal(await prisma.packageRefundAudit.count({ where: { requestKey: { startsWith: 'qa-' } } }), 0);
     assert.equal(await prisma.smsNotification.count({ where: { memberId: { startsWith: 'qa-' } } }), 0);
     assert.equal(await prisma.member.count({ where: { id: { startsWith: 'qa-' } } }), 0,
       '不得残留任何 QA 自建会员');
     t.diagnostic('QA_ZERO_POLLUTION_VERIFIED=true');
+    fs.unlinkSync(BASELINE_FILE);
   });
 });

@@ -33,7 +33,7 @@ async function makeHolding(totalUses = 3) {
   } });
 }
 async function makeUsage(holdingId) {
-  const result = await service.redeem(holdingId, { requestKey: scope.key('usage'), note: 'QA 待撤销' }, ACTOR);
+  const result = await service.redeem(holdingId, { requestKey: scope.key('usage'), staffId: DEMO.staffId, note: 'QA 待撤销' }, ACTOR);
   return result.usage.id;
 }
 
@@ -89,10 +89,10 @@ describe('AC-01/AC-02 误扣撤销只生效一次', () => {
     assert.equal((await prisma.packageHolding.findUnique({ where: { id: holding.id } })).remainingUses, 3);
   });
 
-  test('权限双层：STYLIST/ASSISTANT 撤销 403、未认证 401，且不得改变数据', async () => {
+  test('权限双层：STYLIST/CASHIER 撤销 403、未认证 401，且不得改变数据', async () => {
     const holding = await makeHolding(2);
     const usageId = await makeUsage(holding.id);
-    for (const role of ['STYLIST', 'ASSISTANT']) {
+    for (const role of ['STYLIST', 'CASHIER']) {
       const r = await post(`/api/packages/usages/${usageId}/reverse`, {
         token: tokenFor(role), body: { reason: 'QA 越权撤销' },
       });

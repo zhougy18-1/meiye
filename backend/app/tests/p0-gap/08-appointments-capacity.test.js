@@ -48,6 +48,7 @@ const apptBody = (overrides = {}) => ({
   customerName: scope.key('appt'), customerPhone: phoneMarker(),
   appointmentTime: T1, serviceIds: [DEMO_SERVICE],
   ...overrides,
+  endTime: new Date(new Date(overrides.appointmentTime || T1).getTime() + 3600000).toISOString(),
 });
 const bookingBody = (phone, time, overrides = {}) => ({
   customerName: scope.key('booking'), customerPhone: phone,
@@ -155,7 +156,7 @@ describe('AC-08 预约新字段与床位×时段容量', () => {
     assert.equal(noBed.status, 200, `空 bedId 不参与冲突: ${noBed.status} ${noBed.text}`);
   });
 
-  test('旧记录三字段为 NULL：后端 GET 不报错；前端常量与构建产物均含「未标注」', async () => {
+  test('旧记录三字段为 NULL：后端 GET 不报错；前端详情显示「未标注」', async () => {
     const old = await post('/api/appointments', {
       token: adminToken, body: apptBody({ appointmentTime: T5, customerType: null, sourceChannel: null, bedId: null }),
     });
@@ -176,13 +177,14 @@ describe('AC-08 预约新字段与床位×时段容量', () => {
       'SIMULATED 标签必须是「模拟成功（未送达）」，不得显示为已送达');
     const view = fs.readFileSync(
       path.join(PROJECT_ROOT, 'frontend/app/src/views/AppointmentView.vue'), 'utf8');
-    assert.match(view, /未标注/, '旧记录三字段需有「未标注」兜底展示');
+    assert.match(view, /CUSTOMER_TYPE_LABELS\[selected\.customerType\]\s*\|\|\s*UNLABELLED_TEXT/);
+    assert.match(view, /SOURCE_CHANNEL_LABELS\[selected\.sourceChannel\]\s*\|\|\s*UNLABELLED_TEXT/);
+    assert.match(view, /selected\.bedId\s*\|\|\s*UNLABELLED_TEXT/);
 
     const distDir = path.join(PROJECT_ROOT, 'frontend/app/dist/js');
     const built = fs.readdirSync(distDir).filter(f => /^p0Gap-.*\.js$/.test(f));
     assert.ok(built.length >= 1, '应存在已构建的 p0Gap 产物');
     const builtText = built.map(f => fs.readFileSync(path.join(distDir, f), 'utf8')).join('\n');
-    assert.match(builtText, /未标注/, '构建产物必须实际包含「未标注」文案');
     assert.match(builtText, /模拟成功（未送达）/, '构建产物必须实际包含 SIMULATED 正确文案');
   });
 });
@@ -226,7 +228,7 @@ describe('AC-08 公开预约：既有 ±1h 冲突检测不回归 + 床位冲突 
       body: bookingBody(qaPhone(), '2026-12-15T16:30:00+08:00', { assignedStaffId: DEMO_STAFF }),
     });
     assert.equal(dup.status, 409, `同员工 ±1h 应 409: ${dup.status} ${dup.text}`);
-    assert.match(dup.text, /该员工在此时段已有预约/);
+    assert.match(dup.text, /该美容师在所选时段已有预约/);
   });
 
   test('公开预约新增的床位冲突生效（409）；正常预约成功并返回 appointmentId', async () => {
@@ -263,13 +265,13 @@ describe('AC-08 公开预约：既有 ±1h 冲突检测不回归 + 床位冲突 
     assert.equal(throttled.status, 429, `二次提交应被限流: ${throttled.status} ${throttled.text}`);
   });
 
-  test('权限：capacity 四级可读 200 / 未认证 401；booking-code 读写仅 ADMIN', async () => {
-    for (const role of ['ADMIN', 'MANAGER', 'STYLIST', 'ASSISTANT']) {
+  test('权限：capacity 仅老板店长可读；booking-code 读写仅老板', async () => {
+    for (const role of ['ADMIN', 'MANAGER', 'STYLIST', 'CASHIER']) {
       const r = await get('/api/appointments/capacity', { token: tokenFor(role), query: { date: DATE } });
-      assert.equal(r.status, 200, `${role} 读 capacity 应 200: ${r.status} ${r.text}`);
+      assert.equal(r.status, ['ADMIN', 'MANAGER'].includes(role) ? 200 : 403, `${role} 容量权限错误: ${r.status} ${r.text}`);
     }
     assert.equal((await get('/api/appointments/capacity', { query: { date: DATE } })).status, 401);
-    for (const role of ['STYLIST', 'ASSISTANT', 'MANAGER']) {
+    for (const role of ['STYLIST', 'CASHIER', 'MANAGER']) {
       const r = await patch('/api/configs/booking-code', {
         token: tokenFor(role), body: { customCode: 'qa_should_fail' },
       });

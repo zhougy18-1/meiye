@@ -28,6 +28,10 @@ test('redeem requires active staff and stores one service record on retry', asyn
     assert.equal(usages.length, 1);
     assert.equal(usages[0].staffName, '测试美容师');
     assert.equal(usages[0].remainingAfter, 0);
+    const audit = await db.actionLog.findFirst({ where: { path: 'business:package-redeem', targetId: holdingId } });
+    assert.equal(audit.beforeState.remainingUses, 1);
+    assert.equal(audit.afterState.remainingUses, 0);
+    assert.equal(audit.afterState.staffId, staffId);
     await assert.rejects(service.redeem(holdingId, { ...input, note: 'different' }, actor), /请求编号/);
     await db.packageHolding.update({ where: { id: holdingId }, data: { remainingUses: 3 } });
     const independent = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => service.redeem(holdingId, { requestKey: `independent-${marker}-${i}`, staffId }, actor)));
@@ -45,6 +49,7 @@ test('redeem requires active staff and stores one service record on retry', asyn
     assert.equal((await db.packageHolding.findUnique({ where: { id: holdingId } })).status, 'REFUNDED');
     await assert.rejects(service.redeem(holdingId, { requestKey: `closed-${marker}`, staffId }, actor), /暂停|退款|扣次/);
   } finally {
+    await db.actionLog.deleteMany({ where: { targetId: holdingId } });
     await db.packageRefundAudit.deleteMany({ where: { holdingId } });
     await db.packageUsage.deleteMany({ where: { holdingId } });
     await db.packageHolding.deleteMany({ where: { id: holdingId } });

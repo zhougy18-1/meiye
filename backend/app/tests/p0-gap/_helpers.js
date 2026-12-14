@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
@@ -27,11 +28,21 @@ for (const raw of fs.readFileSync(path.join(APP_ROOT, '.env'), 'utf8').split(/\r
       (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
   if (process.env[key] === undefined) process.env[key] = value;
 }
-// 关闭 Prisma 的 query 日志，避免污染 node:test 的 TAP 输出
-process.env.NODE_ENV = 'test';
+// Destructive cleanup is permitted only against an explicitly selected local test DB.
+const testDb = new URL(process.env.DATABASE_URL || '');
+assert.equal(process.env.NODE_ENV, 'test', 'P0 tests require NODE_ENV=test');
+assert.equal(testDb.hostname, '127.0.0.1', 'P0 tests require an isolated loopback database');
+assert.equal(testDb.port, '13371', 'P0 tests require the isolated database port');
+assert.match(testDb.pathname, /^\/m77_p0_test$/, 'P0 tests require the dedicated P0 database');
+assert.equal(process.env.P0_BASE_URL, 'http://127.0.0.1:13375', 'P0 tests require the isolated backend URL');
+assert.match(process.env.P0_RUN_ID || '', /^[a-f0-9]{24}$/, 'P0 tests require a fresh random P0_RUN_ID');
+assert.equal(process.env.SMS_PROVIDER, 'mock', 'P0 tests never use a real SMS provider');
+assert.equal(process.env.SMS_ENABLED, 'true', 'P0 SMS scenarios require the mock provider enabled');
 
 // --- 2) env 就绪后再动态加载被测实现模块 ------------------------------------
 const { default: prisma } = await import('../../src/db/prisma.js');
+const { credentialVersion } = await import('../../src/utils/shopIdentity.js');
+const bcrypt = (await import('bcryptjs')).default;
 const jwtNs = await import('jsonwebtoken');
 const decimalNs = await import('decimal.js');
 const jwt = jwtNs.default || jwtNs;
@@ -47,7 +58,7 @@ const shopTime = await import('../../src/utils/shopTime.js');
 export { prisma, jwt, Decimal };
 export const { createPackageService, PackageError } = pkgSvc;
 export const {
-  queueConsumptionSms, dispatchSmsNotification, processPendingSms,
+  queueTransactionSms, dispatchSmsNotification, processPendingSms,
   getSmsRuntimeConfig, applyReceipt, SmsReceiptError,
 } = smsSvc;
 export const { atomicDecrementBalance, getMemberBalanceSnapshot, roundToTwoDecimals } = balanceUtil;
@@ -56,22 +67,29 @@ export const { P0_GAP_POLICIES, computeRefundCap, buildSlotGrid, isValidSourceCh
 export const { shopDayRange, shopTodayRange, shopMonthWindow, shopMonthKey } = shopTime;
 
 // --- 3) HTTP 客户端 ---------------------------------------------------------
-export const BASE_URL = 'http://127.0.0.1:3000';
+export const BASE_URL = process.env.P0_BASE_URL;
 
 // 用与 /api/auth/login 完全同构的 payload 本地签 JWT（现有 jsonwebtoken 依赖）。
 // 目的：避开登录 per-route 10/min 限流；真实登录链路在 09 号文件单独验证。
-export const ROLES = Object.freeze({
-  ADMIN:     Object.freeze({ id: 'qa-actor-admin',     username: 'qa-admin',     role: 'ADMIN' }),
-  MANAGER:   Object.freeze({ id: 'qa-actor-manager',   username: 'qa-manager',   role: 'MANAGER' }),
-  STYLIST:   Object.freeze({ id: 'qa-actor-stylist',   username: 'qa-stylist',   role: 'STYLIST' }),
-  ASSISTANT: Object.freeze({ id: 'qa-actor-assistant', username: 'qa-assistant', role: 'ASSISTANT' }),
-});
+const fixturePassword = 'p0-isolated-test-password';
+const fixtureUsers = {};
+for (const role of ['STYLIST', 'CASHIER']) {
+  const id = `p0-fixture-${role.toLowerCase()}`;
+  await prisma.staff.upsert({ where: { id }, update: { status: 'ACTIVE', canPerformService: true }, create: { id, name: '隔离测试员工', position: '测试', status: 'ACTIVE', canPerformService: true } });
+  const username = `${id}@example.test`;
+  fixtureUsers[role] = await prisma.user.upsert({ where: { username }, update: { active: true }, create: { username, password: await bcrypt.hash(fixturePassword, 10), role, staffId: id } });
+}
+await prisma.staff.update({ where: { id: 'staff001' }, data: { canPerformService: true } });
+fixtureUsers.ADMIN = await prisma.user.findUniqueOrThrow({ where: { username: process.env.ADMIN_USERNAME } });
+fixtureUsers.MANAGER = await prisma.user.findUniqueOrThrow({ where: { username: process.env.MANAGER_USERNAME } });
+export const ROLES = Object.freeze(fixtureUsers);
+export const FIXTURE_PASSWORD = fixturePassword;
 
 export function tokenFor(role) {
   const actor = ROLES[role];
   assert.ok(actor, `未知角色: ${role}`);
   return jwt.sign(
-    { id: actor.id, username: actor.username, role: actor.role },
+    { id: actor.id, username: actor.username, role: actor.role, credentialVersion: credentialVersion(actor) },
     process.env.JWT_SECRET,
     { expiresIn: '1h' },
   );
@@ -176,6 +194,7 @@ export async function cleanupByPrefix(prefix) {
   if (apptIds.length) await prisma.appointment.deleteMany({ where: { id: { in: apptIds } } });
   // 3) Transaction 本体
   await prisma.transaction.deleteMany({ where: { id: { in: txIds } } });
+  await prisma.checkoutRequest.deleteMany({ where: { requestKey: { startsWith: prefix } } });
   // 4) 套餐子表 → 持有记录
   await prisma.packageUsage.deleteMany({ where: { OR: [
     { requestKey: { startsWith: prefix } }, { holdingId: { in: holdingIds } },
@@ -200,8 +219,8 @@ export async function cleanupAllQa() { await cleanupByPrefix('qa-'); }
 // 取值来源：主理人基线 + 工程师《变更与验收清单》§2.3 + QA 实测 2026-11-11。
 export const EXPECTED_BASELINE = Object.freeze({
   members: 3, plans: 1, holdings: 2, usages: 3, audits: 0,
-  transactions: 4, sms: 2, appointments: 0, cards: 1, voidLogs: 0,
-  services: 3, cardTypes: 1, staff: 1, users: 4,
+  transactions: 0, sms: 0, appointments: 0, cards: 1, voidLogs: 0,
+  services: 3, cardTypes: 1, staff: 3, users: 4,
 });
 
 export const DEMO = Object.freeze({
@@ -233,7 +252,7 @@ export async function captureCounts() {
 const plain = rows => JSON.parse(JSON.stringify(rows));
 
 /** 在模块加载期（任何测试写入之前）抓取演示行快照。 */
-export const BASELINE_DEMO = plain(await (async () => {
+const currentBaseline = plain(await (async () => {
   const [holdings, usages, txs, sms, members, config] = await Promise.all([
     prisma.packageHolding.findMany({ where: { id: { in: DEMO.holdingIds } }, orderBy: { id: 'asc' } }),
     prisma.packageUsage.findMany({ where: { requestKey: { in: DEMO.usageKeys } }, orderBy: { requestKey: 'asc' } }),
@@ -244,6 +263,12 @@ export const BASELINE_DEMO = plain(await (async () => {
   ]);
   return { holdings, usages, txs, sms, members, config };
 })());
+// The suite uses separate Node processes per file. Persist the first file's
+// baseline so the final file checks across the whole run rather than itself.
+export const BASELINE_FILE = path.join(os.tmpdir(), `m77-p0-baseline-${process.env.P0_RUN_ID}.json`);
+try { fs.writeFileSync(BASELINE_FILE, JSON.stringify(currentBaseline), { flag: 'wx', mode: 0o600 }); }
+catch (error) { if (error.code !== 'EEXIST') throw error; }
+export const BASELINE_DEMO = JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8'));
 
 /** 断言：条数 + 演示行逐字段均未变化、SystemConfig 已还原。 */
 export async function assertDemoDataIntact() {

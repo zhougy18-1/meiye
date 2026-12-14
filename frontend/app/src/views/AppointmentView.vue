@@ -47,6 +47,9 @@
           <span>{{ selectedDate }} {{ showTime(selected.appointmentTime) }}–{{ selected.endTime ? showTime(selected.endTime) : '结束时间未标注' }}</span>
           <span>{{ selected.services.map(service => service.name).join('、') }}</span>
           <span>美容师：{{ selected.staff?.name || '未指定' }}</span><span>状态：{{ labelFor(selected.status) }}</span>
+          <span>新老客：{{ CUSTOMER_TYPE_LABELS[selected.customerType] || UNLABELLED_TEXT }}</span>
+          <span>来源：{{ SOURCE_CHANNEL_LABELS[selected.sourceChannel] || UNLABELLED_TEXT }}</span>
+          <span>床位：{{ selected.bedId || UNLABELLED_TEXT }}</span>
           <el-tag v-if="selected.packageHoldingId">套餐卡</el-tag><span v-if="selected.notes">备注：{{ selected.notes }}</span>
         </div>
         <el-select v-if="canEdit && selected.status === 'COMPLETED' && !selected.packageHoldingId && matchingHoldings.length" v-model="chosenHolding" placeholder="选择本次使用的套餐" style="width:100%;margin-top:16px">
@@ -73,6 +76,7 @@ import { getStaffList } from '@/api/staff.js';
 import { getPackageHoldings, redeemPackage } from '@/api/package.js';
 import request from '@/api/index.js';
 import AppointmentForm from '@/components/AppointmentForm.vue';
+import { CUSTOMER_TYPE_LABELS, SOURCE_CHANNEL_LABELS, UNLABELLED_TEXT } from '@/constants/p0Gap.js';
 const store = useUserStore(), router = useRouter(), transactions = useTransactionStore();
 const canEdit = computed(() => store.userRole !== 'STYLIST');
 const formComponent = ref(null), loading = ref(false), redeeming = ref(false);

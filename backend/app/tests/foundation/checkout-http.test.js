@@ -30,6 +30,7 @@ test('same checkout request cannot charge a card twice, even concurrently', asyn
     assert.deepEqual(responses.map(r => r.status), Array(8).fill(200));
     const rows = await Promise.all(responses.map(r => r.json()));
     assert.equal(new Set(rows.map(r => r.id)).size, 1);
+    assert.equal(await db.actionLog.count({ where: { path: 'business:checkout', targetId: rows[0].id } }), 1);
     assert.equal((await db.card.findUnique({ where: { id: cardId } })).balance.toString(), '0');
     assert.equal((await send({ ...body, notes: 'changed' })).status, 409);
     assert.equal((await send(body)).status, 200);
@@ -65,6 +66,7 @@ test('same checkout request cannot charge a card twice, even concurrently', asyn
     for (const entry of entries.filter(entry => entry.transactionId)) {
       await db.smsNotification.deleteMany({ where: { transactionId: entry.transactionId } });
       await db.transactionItem.deleteMany({ where: { transactionId: entry.transactionId } });
+      await db.actionLog.deleteMany({ where: { targetId: entry.transactionId } });
       await db.transactionCardLink.deleteMany({ where: { transactionId: entry.transactionId } });
       await db.transaction.deleteMany({ where: { id: entry.transactionId } });
     }

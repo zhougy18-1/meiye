@@ -12,6 +12,7 @@ import { applyAuth } from '../utils/applyAuth.js';
 import { shopDayRange, shopTodayRange } from '../utils/shopTime.js';
 import { computeDailyCapacity, assertNoBedConflict, BedConflictError } from '../utils/bookingCapacity.js';
 import { reserveStaff, SchedulingError } from '../services/appointmentScheduling.js';
+import { createWechatMock } from '../services/wechatMock.js';
 
 export default async function (fastify, opts) {
   applyAuth(fastify, opts);
@@ -113,6 +114,15 @@ export default async function (fastify, opts) {
         },
       });
       }, { isolationLevel: 'ReadCommitted' });
+      // Test-only: keep notification failure separate from the already committed booking.
+      // This is not an outbox; a process crash after commit can still lose the simulation.
+      if (process.env.NODE_ENV === 'test' && process.env.WECHAT_MOCK_ENABLED === 'true' && newAppointment.memberId) {
+        try {
+          await createWechatMock(prisma).send({ memberId: newAppointment.memberId, appointmentId: newAppointment.id, requestKey: `appointment-created:${newAppointment.id}` });
+        } catch (error) {
+          request.log.error({ err: error }, 'test-only simulated appointment notification failed');
+        }
+      }
       return newAppointment;
       } catch (error) {
         if (error instanceof SchedulingError) return reply.code(error.statusCode).send({ message: error.message });

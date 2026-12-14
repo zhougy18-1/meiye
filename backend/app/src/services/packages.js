@@ -139,6 +139,11 @@ export function createPackageService(db) {
           if (changed.count !== 1) throw new PackageError('剩余次数不足或状态已变化，请刷新后重试');
           const updatedHolding = await tx.packageHolding.findUnique({ where: { id: holdingId }, select: { remainingUses: true } });
           const completedUsage = await tx.packageUsage.update({ where: { id: usage.id }, data: { remainingAfter: updatedHolding.remainingUses } });
+          await tx.actionLog.create({ data: {
+            actorId: actor.id, actorName: actor.username, actorRole: actor.role || 'UNKNOWN', method: 'POST', path: 'business:package-redeem', statusCode: 200,
+            targetType: 'packageHolding', targetId: holdingId, beforeState: { remainingUses: holding.remainingUses },
+            afterState: { remainingUses: updatedHolding.remainingUses, staffId: staff.id, usageId: usage.id }, completedAt: new Date(),
+          } });
           if (input.appointmentId) await tx.appointment.update({ where: { id: input.appointmentId }, data: { status: 'BILLED', packageHoldingId: holding.id } });
           return { holding: await getHolding(holdingId, tx), usage: completedUsage };
         });
