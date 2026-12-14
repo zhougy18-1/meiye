@@ -35,7 +35,17 @@ test('redeem requires active staff and stores one service record on retry', asyn
     assert.equal(independent.filter(result => result.status === 'rejected').length, 5);
     assert.ok(independent.filter(result => result.status === 'rejected').every(result => result.reason?.statusCode === 409), '超出剩余次数应返回业务错误');
     assert.equal((await db.packageHolding.findUnique({ where: { id: holdingId } })).remainingUses, 0);
+    await service.reverse(results[0].usage.id, '测试撤销', actor);
+    await assert.rejects(service.reverse(results[0].usage.id, '再次撤销', actor), /已经撤销/);
+    assert.equal((await db.packageHolding.findUnique({ where: { id: holdingId } })).remainingUses, 1);
+    const closeout = { action: 'REFUND', requestKey: `refund-${marker}`, refundAmount: '10.00', reason: '测试退款', approvedBy: '测试老板' };
+    const first = await service.closeout(holdingId, closeout, actor);
+    const repeat = await service.closeout(holdingId, closeout, actor);
+    assert.equal(first.audit.id, repeat.audit.id);
+    assert.equal((await db.packageHolding.findUnique({ where: { id: holdingId } })).status, 'REFUNDED');
+    await assert.rejects(service.redeem(holdingId, { requestKey: `closed-${marker}`, staffId }, actor), /暂停|退款|扣次/);
   } finally {
+    await db.packageRefundAudit.deleteMany({ where: { holdingId } });
     await db.packageUsage.deleteMany({ where: { holdingId } });
     await db.packageHolding.deleteMany({ where: { id: holdingId } });
     await db.staff.deleteMany({ where: { id: staffId } });
