@@ -24,8 +24,9 @@ export const createBookingSchema = {
   querystring: codeQuery,
   body: {
     type: 'object',
-    required: ['customerPhone', 'appointmentTime', 'serviceIds'],
+    required: ['requestKey', 'customerPhone', 'appointmentTime', 'serviceIds'],
     properties: {
+      requestKey: { type: 'string', minLength: 16, maxLength: 128 },
       customerName: { type: 'string', maxLength: 50 },
       customerPhone: { type: 'string', pattern: '^1[3-9]\\d{9}$' },
       appointmentTime: { type: 'string', minLength: 1 },

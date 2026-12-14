@@ -30,6 +30,7 @@ import packagesRoutes from './routes/packages.js';
 import smsNotificationRoutes from './routes/smsNotifications.js';
 import memberMigrationRoutes from './routes/memberMigrations.js';
 import wechatMockRoutes from './routes/wechatMock.js';
+import { drainMockOutbox } from './services/wechatMockOutbox.js';
 import tokenCleaner from './utils/tokenCleaner.js';
 import smsDispatcher from './utils/smsDispatcher.js';
 import prisma from './db/prisma.js';
@@ -288,6 +289,17 @@ if (process.env.NODE_ENV === 'test' && process.env.WECHAT_MOCK_ENABLED === 'true
     throw new Error('微信模拟仅允许连接本机隔离测试库');
   }
   fastify.register(wechatMockRoutes, { prefix: '/api/test/wechat' });
+  let timer, inFlight;
+  const drain = () => {
+    if (!inFlight) inFlight = drainMockOutbox(prisma, fastify.log).catch(error => fastify.log.error({ err: error }, '模拟通知队列扫描失败')).finally(() => { inFlight = null; });
+    return inFlight;
+  };
+  fastify.addHook('onReady', async () => {
+    await drain();
+    timer = setInterval(drain, 2000);
+    timer.unref();
+  });
+  fastify.addHook('onClose', async () => { clearInterval(timer); if (inFlight) await inFlight; });
 }
 
 // 基础访问权限

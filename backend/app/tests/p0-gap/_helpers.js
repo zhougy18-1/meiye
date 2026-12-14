@@ -191,6 +191,8 @@ export async function cleanupByPrefix(prefix) {
   ] } });
   await prisma.transactionCardLink.deleteMany({ where: { transactionId: { in: txIds } } });
   // 2) Appointment（隐式多对多 join 由 Prisma 自动清理）
+  await prisma.appointmentRequest.deleteMany({ where: { OR: [{ requestKey: { startsWith: prefix } }, { appointmentId: { in: apptIds } }] } });
+  await prisma.wechatMockOutbox.deleteMany({ where: { appointmentId: { in: apptIds } } });
   if (apptIds.length) await prisma.appointment.deleteMany({ where: { id: { in: apptIds } } });
   // 3) Transaction 本体
   await prisma.transaction.deleteMany({ where: { id: { in: txIds } } });
@@ -220,7 +222,7 @@ export async function cleanupAllQa() { await cleanupByPrefix('qa-'); }
 export const EXPECTED_BASELINE = Object.freeze({
   members: 3, plans: 1, holdings: 2, usages: 3, audits: 0,
   transactions: 0, sms: 0, appointments: 0, cards: 1, voidLogs: 0,
-  services: 3, cardTypes: 1, staff: 3, users: 4,
+  services: 3, cardTypes: 1, staff: 3, users: 4, appointmentRequests: 0, mockOutbox: 0,
 });
 
 export const DEMO = Object.freeze({
@@ -242,6 +244,7 @@ export async function captureCounts() {
     transactions: prisma.transaction, sms: prisma.smsNotification,
     appointments: prisma.appointment, cards: prisma.card, voidLogs: prisma.voidLog,
     services: prisma.service, cardTypes: prisma.cardType, staff: prisma.staff, users: prisma.user,
+    appointmentRequests: prisma.appointmentRequest, mockOutbox: prisma.wechatMockOutbox,
   };
   const entries = await Promise.all(
     Object.entries(models).map(async ([k, m]) => [k, await m.count()]),

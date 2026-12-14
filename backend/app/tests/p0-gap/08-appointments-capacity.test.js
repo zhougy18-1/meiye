@@ -45,12 +45,14 @@ after(async () => {
 });
 
 const apptBody = (overrides = {}) => ({
+  requestKey: scope.key('appointment-request'),
   customerName: scope.key('appt'), customerPhone: phoneMarker(),
   appointmentTime: T1, serviceIds: [DEMO_SERVICE],
   ...overrides,
   endTime: new Date(new Date(overrides.appointmentTime || T1).getTime() + 3600000).toISOString(),
 });
 const bookingBody = (phone, time, overrides = {}) => ({
+  requestKey: scope.key('public-appointment-request'),
   customerName: scope.key('booking'), customerPhone: phone,
   appointmentTime: time, serviceIds: [DEMO_SERVICE],
   ...overrides,

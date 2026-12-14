@@ -75,28 +75,40 @@ test('test-only WeChat binding, one-shot authorization and SMS fallback', async 
     assert.equal((await bind(a,await ticket(a,`mock_new_${marker}`))).status,200);
     assert.equal((await send(payload(a,appt,'rebound-no-grant'))).outcome,'SMS_SIMULATED');
     await authorize(a);
-    const bookingData={memberId:a,customerName:'模拟甲',customerPhone:'13800000000',appointmentTime:'2035-05-01T02:00:00.000Z',endTime:'2035-05-01T03:00:00.000Z',serviceIds:[serviceId]};
+    const bookingData={requestKey:`${marker}-booking`,memberId:a,customerName:'模拟甲',customerPhone:'13800000000',appointmentTime:'2035-05-01T02:00:00.000Z',endTime:'2035-05-01T03:00:00.000Z',serviceIds:[serviceId]};
     const booked=await call('/appointments','POST',bookingData,admin);
     assert.equal(booked.status,200);
     const appointment=await booked.json();
-    const delivery=await db.wechatMockDelivery.findUnique({where:{requestKey:`appointment-created:${appointment.id}`}});
+    const waitDelivery = async id => {
+      for (let attempt=0; attempt<80; attempt++) {
+        const found=await db.wechatMockDelivery.findUnique({where:{requestKey:`appointment-created:${id}`}});
+        if (found) return found;
+        await new Promise(resolve => setTimeout(resolve,100));
+      }
+      throw new Error('模拟待发队列未完成');
+    };
+    const delivery=await waitDelivery(appointment.id);
     assert.equal(delivery.outcome,'WECHAT_SIMULATED');
     assert.equal((await send({memberId:a,appointmentId:appointment.id,requestKey:`appointment-created:${appointment.id}`})).id,delivery.id);
     // Remove the mock delivery table temporarily to prove a notification failure
     // cannot turn a committed appointment into an apparent booking failure.
     await db.$executeRawUnsafe('RENAME TABLE `WechatMockDelivery` TO `WechatMockDelivery_unavailable`');
     let outageBooking;
-    try { outageBooking=await call('/appointments','POST',{...bookingData,appointmentTime:'2035-05-02T02:00:00.000Z',endTime:'2035-05-02T03:00:00.000Z'},admin); }
+    try { outageBooking=await call('/appointments','POST',{...bookingData,requestKey:`${marker}-booking-after-outage`,appointmentTime:'2035-05-02T02:00:00.000Z',endTime:'2035-05-02T03:00:00.000Z'},admin); }
     finally { await db.$executeRawUnsafe('RENAME TABLE `WechatMockDelivery_unavailable` TO `WechatMockDelivery`'); }
     assert.equal(outageBooking.status,200);
     const outage=await outageBooking.json();
     assert.equal(await db.appointment.count({where:{id:outage.id}}),1);
-    assert.equal(await db.wechatMockDelivery.count({where:{appointmentId:outage.id}}),0);
+    assert.ok(await db.wechatMockOutbox.findUnique({where:{appointmentId:outage.id}}));
+    assert.ok(await waitDelivery(outage.id));
   } finally {
     await db.wechatMockDelivery.deleteMany({where:{memberId:{in:[a,b]}}});
     await db.wechatMockGrant.deleteMany({where:{memberId:{in:[a,b]}}});
     await db.wechatMockTicket.deleteMany({where:{memberId:{in:[a,b]}}});
     await db.wechatMockBinding.deleteMany({where:{memberId:{in:[a,b]}}});
+    const appointmentIds=(await db.appointment.findMany({where:{memberId:{in:[a,b]}},select:{id:true}})).map(item=>item.id);
+    await db.wechatMockOutbox.deleteMany({where:{appointmentId:{in:appointmentIds}}});
+    await db.appointmentRequest.deleteMany({where:{appointmentId:{in:appointmentIds}}});
     await db.appointment.deleteMany({where:{memberId:{in:[a,b]}}});
     await db.service.deleteMany({where:{id:serviceId}});
     await db.member.deleteMany({where:{id:{in:[a,b]}}});

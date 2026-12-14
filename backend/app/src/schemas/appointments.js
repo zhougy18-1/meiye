@@ -8,8 +8,9 @@ const appointmentStatusEnum = ['PENDING', 'CONFIRMED', 'ARRIVED', 'IN_SERVICE', 
 export const createAppointmentSchema = {
   body: {
     type: 'object',
-    required: ['customerPhone', 'appointmentTime', 'endTime', 'serviceIds'],
+    required: ['requestKey', 'customerPhone', 'appointmentTime', 'endTime', 'serviceIds'],
     properties: {
+      requestKey: { type: 'string', minLength: 1, maxLength: 128 },
       memberId: { type: ['string', 'null'], maxLength: 191 },
       customerName: { type: ['string', 'null'], maxLength: 50 },
       customerPhone: { type: 'string', minLength: 1, maxLength: 20 },

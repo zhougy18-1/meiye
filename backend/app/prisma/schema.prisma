@@ -571,3 +571,22 @@ model WechatMockDelivery {
   createdAt DateTime @default(now())
   @@index([memberId, createdAt])
 }
+
+model AppointmentRequest {
+  requestKey String @id @db.VarChar(128)
+  actorId String @db.VarChar(191)
+  requestHash String @db.VarChar(64)
+  appointmentId String? @unique @db.VarChar(191)
+  createdAt DateTime @default(now())
+}
+
+// Test-only transactional outbox; never used for real provider delivery.
+model WechatMockOutbox {
+  appointmentId String @id @db.VarChar(191)
+  memberId String @db.VarChar(191)
+  status String @default("PENDING") @db.VarChar(16)
+  attempts Int @default(0)
+  createdAt DateTime @default(now())
+  completedAt DateTime?
+  @@index([status, createdAt])
+}

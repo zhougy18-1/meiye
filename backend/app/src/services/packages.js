@@ -69,7 +69,7 @@ export function createPackageService(db) {
           if (!plan || !plan.active || plan.service.status !== 'AVAILABLE') throw new PackageError('套餐不存在、已停用或对应项目已下架', 400);
           if (!member || member.status !== 'ACTIVE') throw new PackageError('顾客不存在或已停用', 400);
           const purchasedAt = new Date();
-          return tx.packageHolding.create({
+          const created = await tx.packageHolding.create({
             data: {
               memberId: input.memberId, planId: input.planId, planName: plan.name,
               totalUses: plan.totalUses, remainingUses: plan.totalUses,
@@ -80,6 +80,12 @@ export function createPackageService(db) {
               requestKey: input.requestKey,
             }, include: includeHolding,
           });
+          await tx.actionLog.create({ data: {
+            actorId: actor.id, actorName: actor.username, actorRole: actor.role || 'UNKNOWN', method: 'POST', path: 'business:package-purchase', statusCode: 200,
+            targetType: 'packageHolding', targetId: created.id,
+            afterState: { memberId: created.memberId, planId: created.planId, status: created.status, totalUses: created.totalUses, remainingUses: created.remainingUses, paidAmount: created.paidAmount.toString(), paymentMethod: created.paymentMethod }, completedAt: new Date(),
+          } });
+          return created;
         });
       } catch (error) {
         if (error.code !== 'P2002') throw error;
@@ -159,6 +165,7 @@ export function createPackageService(db) {
       return atomic(db, async tx => {
         const usage = await tx.packageUsage.findUnique({ where: { id: usageId } });
         if (!usage) throw new PackageError('扣次记录不存在', 404);
+        await tx.$queryRaw`SELECT id FROM PackageHolding WHERE id = ${usage.holdingId} FOR UPDATE`;
         const changed = await tx.packageUsage.updateMany({
           where: { id: usageId, reversedAt: null },
           data: { reversedAt: new Date(), reversedBy: actor.id, reversedByName: actor.username, reverseReason: reason },
@@ -172,6 +179,11 @@ export function createPackageService(db) {
           data: { remainingUses: { increment: 1 } },
         });
         if (restored.count !== 1) throw new PackageError('次数台账已变化，请刷新后重试');
+        await tx.actionLog.create({ data: {
+          actorId: actor.id, actorName: actor.username, actorRole: actor.role || 'UNKNOWN', method: 'POST', path: 'business:package-reverse', statusCode: 200,
+          targetType: 'packageHolding', targetId: holding.id, beforeState: { remainingUses: holding.remainingUses, usageReversed: false },
+          afterState: { remainingUses: holding.remainingUses + 1, usageReversed: true, usageId }, completedAt: new Date(),
+        } });
         if (usage.appointmentId) await tx.appointment.updateMany({ where: { id: usage.appointmentId, status: 'BILLED', transactionId: null }, data: { status: 'COMPLETED' } });
         return {
           holding: await getHolding(usage.holdingId, tx),
@@ -211,6 +223,12 @@ export function createPackageService(db) {
 
       try {
         return await atomic(db, async tx => {
+          await tx.$queryRaw`SELECT id FROM PackageHolding WHERE id = ${holdingId} FOR UPDATE`;
+          const raced = await tx.packageRefundAudit.findUnique({ where: { requestKey } });
+          if (raced) {
+            sameCloseout(raced, holdingId, action, actor);
+            return { holding: await getHolding(holdingId, tx), audit: raced };
+          }
           const holding = await getHolding(holdingId, tx);
           if (!holding) throw new PackageError('次卡不存在', 404);
           if (P0_GAP_POLICIES.CLOSED_STATUSES.includes(holding.status)) {
@@ -257,6 +275,11 @@ export function createPackageService(db) {
             operatorId: actor.id,
             operatorName: actor.username,
             requestKey,
+          } });
+          await tx.actionLog.create({ data: {
+            actorId: actor.id, actorName: actor.username, actorRole: actor.role || 'UNKNOWN', method: 'POST', path: 'business:package-closeout', statusCode: 200,
+            targetType: 'packageHolding', targetId: holdingId, beforeState: { status: holding.status, remainingUses: holding.remainingUses },
+            afterState: { status: policy.targetStatus, remainingUses: P0_GAP_POLICIES.CLOSEOUT_REMAINING_USES, action, refundAmount: refundAmount.toFixed(2), auditId: audit.id }, completedAt: new Date(),
           } });
           // Q-04：独立台账原则，本事务内不写任何 Transaction 行。
           return { holding: await getHolding(holdingId, tx), audit };

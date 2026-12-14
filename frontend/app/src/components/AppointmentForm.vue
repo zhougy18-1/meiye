@@ -112,6 +112,7 @@ import { getMembers } from '@/api/member.js';
 import { getServiceList } from '@/api/service.js';
 import { getStaffList } from '@/api/staff.js';
 import { createAppointment, getAppointmentCapacity } from '@/api/appointment.js';
+import { pendingAppointment, clearPendingAppointment } from '@/utils/pendingAppointment.js';
 import { getPackageHoldings } from '@/api/package.js';
 // 展示镜像：渠道 / 新老客 / 床位选项集中取自 constants/p0Gap.js，业务判定以后端为准。
 import { CUSTOMER_TYPE_OPTIONS, SOURCE_CHANNEL_OPTIONS, BED_OPTIONS } from '@/constants/p0Gap.js';
@@ -246,7 +247,8 @@ const handleSubmit = async () => {
       delete submissionData.appointmentDate;
       delete submissionData.id;
 
-await createAppointment(submissionData);
+      await createAppointment(await pendingAppointment('m77-pending-store-appointment', submissionData));
+      clearPendingAppointment('m77-pending-store-appointment');
       // 核心：这里要使用 ElMessageBox.alert
 ElMessage.success('新增预约成功'); // 使用 ElMessage.success
 

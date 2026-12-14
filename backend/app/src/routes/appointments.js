@@ -12,7 +12,8 @@ import { applyAuth } from '../utils/applyAuth.js';
 import { shopDayRange, shopTodayRange } from '../utils/shopTime.js';
 import { computeDailyCapacity, assertNoBedConflict, BedConflictError } from '../utils/bookingCapacity.js';
 import { reserveStaff, SchedulingError } from '../services/appointmentScheduling.js';
-import { createWechatMock } from '../services/wechatMock.js';
+import { processMockOutbox } from '../services/wechatMockOutbox.js';
+import { appointmentRequestHash, appointmentReplay } from '../services/appointmentRequest.js';
 
 export default async function (fastify, opts) {
   applyAuth(fastify, opts);
@@ -42,6 +43,14 @@ export default async function (fastify, opts) {
   });
 
   fastify.post('/', { schema: createAppointmentSchema }, async (request, reply) => {
+    const hash = appointmentRequestHash(request.body), requestKey = request.body.requestKey, actorId = request.user.id;
+    const replay = async () => {
+      const prior = await appointmentReplay(prisma, requestKey, actorId, hash);
+      if (!prior) return null;
+      if (prior.conflict) return reply.code(409).send({ message: '请求编号已用于其他预约或原预约不可用' });
+      return reply.send(prior.appointment);
+    };
+    if (await replay()) return reply;
 
     const {
         memberId,
@@ -73,15 +82,10 @@ export default async function (fastify, opts) {
     }
     const timeRangeStart = new Date(appointmentDate.getTime() - 60 * 60 * 1000);
     const timeRangeEnd = new Date(appointmentDate.getTime() + 60 * 60 * 1000);
-    try {
-      await assertNoBedConflict(prisma, bedId, { start: timeRangeStart, end: timeRangeEnd });
-    } catch (error) {
-      if (error instanceof BedConflictError) return reply.code(error.statusCode).send({ message: error.message });
-      throw error;
-    }
-
       try {
       const newAppointment = await prisma.$transaction(async tx => {
+        await tx.appointmentRequest.create({ data: { requestKey, actorId, requestHash: hash } });
+        await assertNoBedConflict(tx, bedId, { start: timeRangeStart, end: timeRangeEnd });
         await reserveStaff(tx, assignedStaffId, appointmentDate, endDate);
         if (packageHoldingId) {
           const holding = await tx.packageHolding.findUnique({ where: { id: packageHoldingId }, include: { plan: true } });
@@ -89,7 +93,7 @@ export default async function (fastify, opts) {
             throw new SchedulingError('请选择属于该客户且可用于所选项目的有效套餐', 400);
           }
         }
-        return tx.appointment.create({
+        const created = await tx.appointment.create({
         data: {
           id: await generateUniqueId(tx.appointment),
           customerName: customerName || '非会员用户',
@@ -113,18 +117,30 @@ export default async function (fastify, opts) {
           services: true,
         },
       });
+        await tx.actionLog.create({ data: {
+          actorId, actorName: request.user.username, actorRole: request.user.role,
+          method: 'POST', path: 'business:appointment-create', statusCode: 200,
+          targetType: 'appointment', targetId: created.id,
+          afterState: { status: created.status, memberId: created.memberId, assignedStaffId: created.assignedStaffId, appointmentTime: created.appointmentTime.toISOString(), endTime: created.endTime?.toISOString() || null },
+          completedAt: new Date(),
+        } });
+        await tx.appointmentRequest.update({ where: { requestKey }, data: { appointmentId: created.id } });
+        if (process.env.NODE_ENV === 'test' && process.env.WECHAT_MOCK_ENABLED === 'true' && created.memberId) {
+          await tx.wechatMockOutbox.create({ data: { appointmentId: created.id, memberId: created.memberId } });
+        }
+        return created;
       }, { isolationLevel: 'ReadCommitted' });
-      // Test-only: keep notification failure separate from the already committed booking.
-      // This is not an outbox; a process crash after commit can still lose the simulation.
       if (process.env.NODE_ENV === 'test' && process.env.WECHAT_MOCK_ENABLED === 'true' && newAppointment.memberId) {
         try {
-          await createWechatMock(prisma).send({ memberId: newAppointment.memberId, appointmentId: newAppointment.id, requestKey: `appointment-created:${newAppointment.id}` });
+          await processMockOutbox(prisma, newAppointment.id);
         } catch (error) {
           request.log.error({ err: error }, 'test-only simulated appointment notification failed');
         }
       }
       return newAppointment;
       } catch (error) {
+        if (error.code === 'P2002' && await replay()) return reply;
+        if (error instanceof BedConflictError) return reply.code(error.statusCode).send({ message: error.message });
         if (error instanceof SchedulingError) return reply.code(error.statusCode).send({ message: error.message });
         throw error;
       }

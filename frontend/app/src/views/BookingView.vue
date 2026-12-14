@@ -94,6 +94,7 @@ import { useRoute } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { WarningFilled, CircleCheckFilled, Loading } from '@element-plus/icons-vue';
 import { getBookingOptions, createBooking } from '@/api/booking.js';
+import { pendingAppointment, clearPendingAppointment } from '@/utils/pendingAppointment.js';
 import appConfig from '@/config/app.js';
 
 const route = useRoute();
@@ -197,14 +198,16 @@ const handleSubmit = async () => {
       const [h, m] = form.appointmentHour.split(':');
       date.setHours(parseInt(h), parseInt(m), 0, 0);
 
-      await createBooking(bookingCode.value, {
+      const submissionData = {
         customerName: form.customerName,
         customerPhone: form.customerPhone,
         appointmentTime: date.toISOString(),
         serviceIds: form.serviceIds,
         assignedStaffId: form.assignedStaffId || undefined,
         notes: form.notes || undefined
-      });
+      };
+      await createBooking(bookingCode.value, await pendingAppointment('m77-pending-public-appointment', submissionData));
+      clearPendingAppointment('m77-pending-public-appointment');
       pageState.value = 'success';
     } catch (err) {
       ElMessage.error(err.response?.data?.error || '提交失败，请稍后重试');

@@ -16,11 +16,11 @@ test('appointment overlap, state flow and package redemption are atomic', async 
     assert.equal(login.status,200); const token=(await login.json()).accessToken;
     await db.staff.create({data:{id:staffId,name:'测试美容师',position:'美容师',canPerformService:true}});
     await db.packageHolding.create({data:{id:holdingId,memberId:'m7700001',planId:'demo-plan-001',planName:'测试套餐',totalUses:2,remainingUses:2,paidAmount:99,paymentMethod:'CASH',createdBy:'test',createdByName:'test',requestKey:`purchase-${marker}`}});
-    const body={memberId:'m7700001',customerName:'演示客户',customerPhone:'13800000001',appointmentTime:'2030-05-01T02:00:00.000Z',endTime:'2030-05-01T03:00:00.000Z',assignedStaffId:staffId,serviceIds:['svc00001'],packageHoldingId:holdingId};
-    const initial=await Promise.all([call('/appointments','POST',body,token),call('/appointments','POST',body,token)]);
+    const body={requestKey:`booking-${marker}`,memberId:'m7700001',customerName:'演示客户',customerPhone:'13800000001',appointmentTime:'2030-05-01T02:00:00.000Z',endTime:'2030-05-01T03:00:00.000Z',assignedStaffId:staffId,serviceIds:['svc00001'],packageHoldingId:holdingId};
+    const initial=await Promise.all([call('/appointments','POST',body,token),call('/appointments','POST',{...body,requestKey:`other-${marker}`},token)]);
     assert.deepEqual(initial.map(r=>r.status).sort(),[200,409]);
     const booked=await initial.find(r=>r.status===200).json();
-    const adjacent=await call('/appointments','POST',{...body,appointmentTime:'2030-05-01T03:00:00.000Z',endTime:'2030-05-01T04:00:00.000Z',packageHoldingId:null},token);
+    const adjacent=await call('/appointments','POST',{...body,requestKey:`adjacent-${marker}`,appointmentTime:'2030-05-01T03:00:00.000Z',endTime:'2030-05-01T04:00:00.000Z',packageHoldingId:null},token);
     assert.equal(adjacent.status,200);
     const later=await adjacent.json();
     assert.equal((await call(`/appointments/${booked.id}/status`,'PATCH',{status:'COMPLETED'},token)).status,409);
@@ -40,6 +40,7 @@ test('appointment overlap, state flow and package redemption are atomic', async 
     assert.equal((await call(`/packages/holdings/${holdingId}/redeem`,'POST',{requestKey:`late-${marker}`,staffId,appointmentId:later.id},token)).status,200);
     assert.equal((await db.appointment.findUnique({where:{id:later.id}})).packageHoldingId,holdingId);
   } finally {
+    await db.appointmentRequest.deleteMany({where:{requestKey:{in:[`booking-${marker}`,`other-${marker}`,`adjacent-${marker}`]}}});
     await db.packageUsage.deleteMany({where:{holdingId}});
     await db.appointment.deleteMany({where:{assignedStaffId:staffId}});
     await db.packageHolding.deleteMany({where:{id:holdingId}});

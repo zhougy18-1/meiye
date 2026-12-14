@@ -44,10 +44,14 @@ async function claimCheckout(tx, request) {
 async function finishCheckout(tx, request, transactionId) {
   await tx.checkoutRequest.update({ where: { requestKey: request.body.requestKey }, data: { transactionId } });
   const sale = await tx.transaction.findUnique({ where: { id: transactionId } });
+  // Used card rows have been locked by the atomic debit in this transaction.
+  // Other cards in the member-wide display snapshot are not audit evidence.
+  const usedCards = (sale.balanceSnapshot?.cards || []).filter(card => card.isUsed);
   await tx.actionLog.create({ data: {
     actorId: request.user.id, actorName: request.user.username, actorRole: request.user.role,
     method: 'POST', path: 'business:checkout', statusCode: 200, targetType: 'transaction', targetId: transactionId,
-    afterState: { memberId: sale.memberId, paymentMethod: sale.paymentMethod, totalAmount: sale.totalAmount.toString(), actualPaidAmount: sale.actualPaidAmount.toString() }, completedAt: new Date(),
+    ...(usedCards.length && { beforeState: { cards: usedCards.map(card => ({ cardId: card.cardId, balance: new Decimal(card.balanceBefore).toFixed(2) })) } }),
+    afterState: { memberId: sale.memberId, paymentMethod: sale.paymentMethod, totalAmount: sale.totalAmount.toString(), actualPaidAmount: sale.actualPaidAmount.toString(), cards: usedCards.map(card => ({ cardId: card.cardId, balance: new Decimal(card.balanceAfter).toFixed(2) })) }, completedAt: new Date(),
   } });
 }
 async function lockCheckoutAppointment(tx, request) {
@@ -1061,6 +1065,14 @@ export default async function (fastify, opts) {
           reason: reason || null
         }
       });
+
+      const restoredCards = balanceRestored.filter(item => item.cardId && Number.isFinite(item.amountRestored) && Number.isFinite(item.newBalance));
+      await tx.actionLog.create({ data: {
+        actorId: request.user.id, actorName: request.user.username, actorRole: request.user.role, method: 'POST', path: 'business:checkout-void', statusCode: 200,
+        targetType: 'transaction', targetId: transaction.id,
+        beforeState: { exists: true, paymentMethod: transaction.paymentMethod, actualPaidAmount: transaction.actualPaidAmount.toString(), cards: restoredCards.map(item => ({ cardId: item.cardId, balance: new Decimal(item.newBalance).minus(item.amountRestored).toFixed(2) })) },
+        afterState: { exists: false, voidLogId: voidLog.id, cards: restoredCards.map(item => ({ cardId: item.cardId, balance: new Decimal(item.newBalance).toFixed(2) })) }, completedAt: new Date(),
+      } });
 
       // 5.6 删除交易记录
       await tx.appointment.updateMany({ where: { transactionId: transaction.id, status: 'BILLED' }, data: { status: 'COMPLETED' } });
