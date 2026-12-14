@@ -14,3 +14,4 @@ export const setPackageStatus = (id, status) => request({ url: `/packages/holdin
 export const refundPackage = (id, data) => request({ url: `/packages/holdings/${id}/refund`, method: 'post', data });
 export const voidPackage = (id, data) => request({ url: `/packages/holdings/${id}/void`, method: 'post', data });
 export const getPackageAudits = (id) => request({ url: `/packages/holdings/${id}/audits`, method: 'get' });
+export const getServiceRecords = (params) => request({ url: '/packages/service-records', method: 'get', params });

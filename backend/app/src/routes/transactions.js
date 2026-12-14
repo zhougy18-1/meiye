@@ -13,6 +13,37 @@ import { applyAuth } from '../utils/applyAuth.js';
 import { shopTodayRange, shopDayRange } from '../utils/shopTime.js';
 import { dispatchSmsSoon, queueTransactionSms } from '../services/sms.js';
 import { transactionSearchWhere } from '../utils/shopAccess.js';
+import { createHash } from 'node:crypto';
+
+const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
+  ? Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])])) : value;
+async function replayCheckout(request, reply) {
+  const previous = await prisma.checkoutRequest.findUnique({ where: { requestKey: request.body.requestKey } });
+  if (!previous) return null;
+  if (previous.actorId !== request.user.id || previous.requestHash !== request.checkoutHash) {
+    reply.code(409).send({ message: '请求编号已用于其他交易' });
+    return true;
+  }
+  if (!previous.transactionId) {
+    reply.code(409).send({ message: '交易处理中，请使用同一请求重试' });
+    return true;
+  }
+  const transaction = await prisma.transaction.findUnique({ where: { id: previous.transactionId }, include: {
+    member: true, staff: true, items: { include: { service: true } }, smsNotification: { select: { id: true, status: true } },
+  } });
+  if (!transaction) {
+    reply.code(409).send({ message: '原交易已撤销或无法查询，请联系管理员核对' });
+    return true;
+  }
+  reply.send(transaction);
+  return true;
+}
+async function claimCheckout(tx, request) {
+  await tx.checkoutRequest.create({ data: { requestKey: request.body.requestKey, requestHash: request.checkoutHash, actorId: request.user.id } });
+}
+async function finishCheckout(tx, request, transactionId) {
+  await tx.checkoutRequest.update({ where: { requestKey: request.body.requestKey }, data: { transactionId } });
+}
 
 // 取卡的有效折扣率：自定义折扣卡用 customDiscountRate，否则用卡类型的折扣率。
 // 计费必须与展示折扣（同样优先 customDiscountRate）保持一致。
@@ -218,6 +249,7 @@ async function handleSmartCardPayment(request, reply, memberId, serviceIds, manu
 
   // 执行多卡支付事务
   const result = await prisma.$transaction(async (tx) => {
+    await claimCheckout(tx, request);
     // 原子扣减所有使用的卡余额
     for (const detail of paymentDetails) {
       await atomicDecrementBalance(tx, detail.cardId, detail.actualPaid);
@@ -262,6 +294,7 @@ async function handleSmartCardPayment(request, reply, memberId, serviceIds, manu
       }
     });
 
+    await finishCheckout(tx, request, newTransaction.id);
     // 创建交易明细
     const transactionItems = Object.keys(serviceQuantities).map(serviceId => ({
       id: generateId(),
@@ -277,7 +310,7 @@ async function handleSmartCardPayment(request, reply, memberId, serviceIds, manu
 
     const smsNotification = await queueTransactionSms(tx, newTransaction);
     return { newTransaction, transactionItems, paymentDetails, smsNotification };
-  });
+  }, { isolationLevel: 'ReadCommitted' });
 
   dispatchSmsSoon(result.smsNotification?.id, request.log);
 
@@ -301,6 +334,9 @@ export default async function (fastify, opts) {
 
   // --- 创建一笔新消费 (手动选卡或非会员) ---
   fastify.post('/', { schema: createTransactionSchema }, async (request, reply) => {
+    request.checkoutHash = createHash('sha256').update(JSON.stringify(canonical(request.body))).digest('hex');
+    if (await replayCheckout(request, reply)) return;
+    try {
     const {
       memberId,
       customerName,
@@ -435,6 +471,7 @@ export default async function (fastify, opts) {
       }
 
       const result = await prisma.$transaction(async (tx) => {
+        await claimCheckout(tx, request);
         let balanceSnapshot = null;
 
         if (cardUsed) {
@@ -482,6 +519,7 @@ export default async function (fastify, opts) {
           },
         });
         
+        await finishCheckout(tx, request, newTransaction.id);
         if (appointmentId) {
             await tx.appointment.update({
                 where: { id: appointmentId },
@@ -495,7 +533,7 @@ export default async function (fastify, opts) {
         });
         const smsNotification = await queueTransactionSms(tx, newTransaction);
         return { transactionRecord, smsNotification };
-      });
+      }, { isolationLevel: 'ReadCommitted' });
 
       dispatchSmsSoon(result.smsNotification?.id, request.log);
       const transactionRecord = result.transactionRecord;
@@ -511,6 +549,10 @@ export default async function (fastify, opts) {
       };
 
       return finalResult;
+    } catch (error) {
+      if (error.code === 'P2002' && await replayCheckout(request, reply)) return;
+      throw error;
+    }
 
 
   });

@@ -9,7 +9,7 @@ export default async function (fastify, opts) {
 
   // 创建新员工
   fastify.post('/', { ...managerAndAdminAccess, schema: createStaffSchema }, async (request, reply) => {
-    let { name, position, phone, status, countsCommission, sortOrder } = request.body;
+    let { name, position, shift, canPerformService, phone, status, countsCommission, sortOrder } = request.body;
 
     // --- 核心修复：将空字符串转换为 null ---
     if (phone === '') {
@@ -21,6 +21,8 @@ export default async function (fastify, opts) {
         id: generateId(), 
         name, 
         position, 
+        shift,
+        canPerformService: canPerformService === true,
         phone, // 使用预处理后的 phone 值
         status: status || 'ACTIVE',
         countsCommission: countsCommission !== undefined ? countsCommission : true,
@@ -50,11 +52,13 @@ export default async function (fastify, opts) {
   // 更新员工信息
   fastify.put('/:id', { ...managerAndAdminAccess, schema: updateStaffSchema }, async (request, reply) => {
     const { id } = request.params;
-    let { name, position, phone, countsCommission, status, sortOrder } = request.body;
+    let { name, position, shift, canPerformService, phone, countsCommission, status, sortOrder } = request.body;
     const dataToUpdate = {};
 
     if (name !== undefined) dataToUpdate.name = name;
     if (position !== undefined) dataToUpdate.position = position;
+    if (shift !== undefined) dataToUpdate.shift = shift;
+    if (canPerformService !== undefined) dataToUpdate.canPerformService = canPerformService;
     if (phone !== undefined) {
       // --- 核心修复：将空字符串转换为 null ---
       dataToUpdate.phone = phone === '' ? null : phone;
@@ -63,9 +67,17 @@ export default async function (fastify, opts) {
     if (status !== undefined) dataToUpdate.status = status;
     if (sortOrder !== undefined) dataToUpdate.sortOrder = sortOrder;
     
-    const updatedStaff = await prisma.staff.update({
-      where: { id },
-      data: dataToUpdate,
+    const updatedStaff = await prisma.$transaction(async tx => {
+      const old = await tx.staff.findUnique({ where: { id }, select: { status: true } });
+      const updated = await tx.staff.update({ where: { id }, data: dataToUpdate });
+      if (status !== undefined && old?.status !== status) {
+        const user = await tx.user.findUnique({ where: { staffId: id }, select: { id: true } });
+        if (user) {
+          await tx.user.update({ where: { id: user.id }, data: { authVersion: { increment: 1 } } });
+          await tx.refreshToken.deleteMany({ where: { userId: user.id } });
+        }
+      }
+      return updated;
     });
     return updatedStaff;
   });

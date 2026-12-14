@@ -1,4 +1,4 @@
-const allowedRoles = new Set(['ADMIN', 'MANAGER']);
+const allowedRoles = new Set(['ADMIN', 'MANAGER', 'STYLIST', 'CASHIER']);
 
 export function isShopRole(role) {
   return allowedRoles.has(role);
@@ -16,10 +16,11 @@ export function managerMayAccess(method, url) {
       /^\/api\/staff$/,
       /^\/api\/card-types$/,
       /^\/api\/transactions(?:\/today)?$/,
+      /^\/api\/packages\/(?:services|plans|holdings|service-records|summary)$/,
     ].some(pattern => pattern.test(path));
   }
   if (method === 'POST') {
-    return path === '/api/appointments' || path === '/api/members' || path === '/api/transactions';
+    return path === '/api/appointments' || path === '/api/members' || path === '/api/transactions' || /^\/api\/packages\/holdings\/[^/]+\/redeem$/.test(path);
   }
   if (method === 'PATCH') {
     return /^\/api\/appointments\/[^/]+\/status$/.test(path) || path === '/api/users/password';
@@ -71,12 +72,24 @@ export async function enforceShopAccess(request, reply, authenticate) {
   const authenticated = await authenticate(request, reply);
   if (authenticated !== true) return;
   if (request.user.role === 'MANAGER' && !managerMayAccess(request.method, request.url)) {
-    reply.code(403).send({ message: '权限不足，禁止访问此资源。' });
+    return reply.code(403).send({ message: '权限不足，禁止访问此资源。' });
+  }
+  const cleanPath = path.replace(/\/+$/, '');
+  if (request.user.role === 'STYLIST') {
+    const allowed = (request.method === 'GET' && ['/api/appointments', '/api/packages/service-records'].includes(cleanPath))
+      || (request.method === 'PATCH' && cleanPath === '/api/users/password');
+    if (!allowed) return reply.code(403).send({ message: '权限不足，禁止访问此资源。' });
+  }
+  if (request.user.role === 'CASHIER') {
+    const read = request.method === 'GET' && [ '/api/members', '/api/services', '/api/staff', '/api/card-types', '/api/transactions/today', '/api/packages/services', '/api/packages/plans', '/api/packages/holdings' ].includes(cleanPath);
+    const write = (request.method === 'POST' && (cleanPath === '/api/transactions' || /^\/api\/packages\/holdings\/[^/]+\/redeem$/.test(cleanPath)))
+      || (request.method === 'PATCH' && cleanPath === '/api/users/password');
+    if (!read && !write) return reply.code(403).send({ message: '权限不足，禁止访问此资源。' });
   }
 }
 
 export function maskManagerPayload(role, payload) {
-  if (role !== 'MANAGER' || typeof payload !== 'string') return payload;
+  if (!['MANAGER', 'CASHIER', 'STYLIST'].includes(role) || typeof payload !== 'string') return payload;
   if (!payload.startsWith('{') && !payload.startsWith('[')) return payload;
   try { return JSON.stringify(maskPhoneFields(JSON.parse(payload))); }
   catch { return payload; }

@@ -23,8 +23,8 @@ function samePurchase(existing, input, actor) {
   return existing;
 }
 
-function sameUsage(existing, holdingId, actor) {
-  if (existing.holdingId !== holdingId || existing.usedBy !== actor.id) {
+function sameUsage(existing, holdingId, input, actor) {
+  if (existing.holdingId !== holdingId || existing.usedBy !== actor.id || existing.staffId !== input.staffId || (existing.note || '') !== (input.note || '')) {
     throw new PackageError('此请求编号已用于另一笔扣次，请刷新后重试');
   }
 }
@@ -91,13 +91,23 @@ export function createPackageService(db) {
     async redeem(holdingId, input, actor) {
       const existing = await db.packageUsage.findUnique({ where: { requestKey: input.requestKey } });
       if (existing) {
-        sameUsage(existing, holdingId, actor);
+        sameUsage(existing, holdingId, input, actor);
         return { holding: await getHolding(holdingId), usage: existing };
       }
       try {
         return await atomic(db, async tx => {
+          // Serialize deductions for this holding before inserting a usage row.
+          // This avoids lock-upgrade deadlocks from the usage foreign key.
+          await tx.$queryRaw`SELECT id FROM PackageHolding WHERE id = ${holdingId} FOR UPDATE`;
+          const raced = await tx.packageUsage.findUnique({ where: { requestKey: input.requestKey } });
+          if (raced) {
+            sameUsage(raced, holdingId, input, actor);
+            return { holding: await getHolding(holdingId, tx), usage: raced };
+          }
           const holding = await getHolding(holdingId, tx);
           if (!holding) throw new PackageError('次卡不存在', 404);
+          const staff = input.staffId && await tx.staff.findUnique({ where: { id: input.staffId } });
+          if (!staff || staff.status !== 'ACTIVE' || !staff.canPerformService) throw new PackageError('请选择在职美容师', 400);
           const now = new Date();
           if (holding.status !== 'ACTIVE') throw new PackageError('次卡已暂停，不能扣次');
           if (holding.expiresAt && holding.expiresAt <= now) throw new PackageError('次卡已过期，不能扣次');
@@ -107,23 +117,28 @@ export function createPackageService(db) {
           if (holding.member && (await tx.member.findUnique({ where: { id: holding.memberId } }))?.status !== 'ACTIVE') {
             throw new PackageError('顾客已停用，不能扣次');
           }
+          // Claim the request before touching the balance: concurrent retries wait
+          // on the unique key and can replay the committed result even at zero balance.
+          const usage = await tx.packageUsage.create({ data: {
+            holdingId, requestKey: input.requestKey, usedBy: actor.id,
+            usedByName: actor.username, staffId: staff.id, staffName: staff.name,
+            note: input.note || null,
+          } });
           const changed = await tx.packageHolding.updateMany({
             where: { id: holdingId, status: 'ACTIVE', remainingUses: { gt: 0 },
               OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
             data: { remainingUses: { decrement: 1 } },
           });
           if (changed.count !== 1) throw new PackageError('剩余次数不足或状态已变化，请刷新后重试');
-          const usage = await tx.packageUsage.create({ data: {
-            holdingId, requestKey: input.requestKey, usedBy: actor.id,
-            usedByName: actor.username, note: input.note || null,
-          } });
-          return { holding: await getHolding(holdingId, tx), usage };
+          const updatedHolding = await tx.packageHolding.findUnique({ where: { id: holdingId }, select: { remainingUses: true } });
+          const completedUsage = await tx.packageUsage.update({ where: { id: usage.id }, data: { remainingAfter: updatedHolding.remainingUses } });
+          return { holding: await getHolding(holdingId, tx), usage: completedUsage };
         });
       } catch (error) {
         if (error.code !== 'P2002') throw error;
         const usage = await db.packageUsage.findUnique({ where: { requestKey: input.requestKey } });
         if (!usage) throw error;
-        sameUsage(usage, holdingId, actor);
+        sameUsage(usage, holdingId, input, actor);
         return { holding: await getHolding(holdingId), usage };
       }
     },

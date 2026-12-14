@@ -8,6 +8,8 @@ import { useUserStore } from '@/stores/user';
 NProgress.configure({ showSpinner: false });
 
 const routes = [
+  { path: '/password', name: 'password', component: () => import('../views/PasswordView.vue'), meta: { roles: ['STYLIST', 'CASHIER'] } },
+  { path: '/my-services', name: 'my-services', component: () => import('../views/MyServiceRecords.vue'), meta: { roles: ['STYLIST'] } },
   {
     path: '/login',
     name: 'login',
@@ -23,23 +25,26 @@ const routes = [
   {
     path: '/transactions',
     name: 'transactions',
-    component: () => import('../views/TransactionView.vue')
+    component: () => import('../views/TransactionView.vue'),
+    meta: { roles: ['ADMIN', 'MANAGER', 'CASHIER'] }
   },
   {
     path: '/members',
     name: 'members',
-    component: () => import('../views/MemberView.vue')
+    component: () => import('../views/MemberView.vue'),
+    meta: { roles: ['ADMIN', 'MANAGER'] }
   },
   {
     path: '/appointments',
     name: 'appointments',
-    component: () => import('../views/AppointmentView.vue') 
+    component: () => import('../views/AppointmentView.vue'),
+    meta: { roles: ['ADMIN', 'MANAGER', 'STYLIST'] }
   },
   {
     path: '/packages',
     name: 'packages',
     component: () => import('../views/PackageView.vue'),
-    meta: { roles: ['ADMIN'] }
+    meta: { roles: ['ADMIN', 'MANAGER', 'CASHIER'] }
   },
   {
     path: '/sms-notifications',
@@ -68,7 +73,7 @@ const routes = [
   },
   {
     path: '/',
-    redirect: () => useUserStore().userRole === 'MANAGER' ? '/appointments' : '/transactions'
+    redirect: () => ['MANAGER', 'STYLIST'].includes(useUserStore().userRole) ? '/appointments' : '/transactions'
   },
   { 
     path: '/:pathMatch(.*)*', 

@@ -1,6 +1,7 @@
 import Decimal from 'decimal.js';
 import { createPackageService, PackageError } from '../services/packages.js';
 import { P0_GAP_POLICIES } from '../config/p0GapPolicies.js';
+import { shopDayRange } from '../utils/shopTime.js';
 
 const id = { type: 'string', minLength: 1, maxLength: 191, pattern: '^[a-zA-Z0-9_-]+$' };
 const money = { type: 'string', pattern: '^(0|[1-9][0-9]{0,7})(\\.[0-9]{1,2})?$' };
@@ -43,9 +44,21 @@ export default async function packagesRoutes(fastify, opts) {
     return db.packagePlan.create({ data: { ...input, name: input.name.trim(), price: new Decimal(input.price).toFixed(2), createdBy: request.user.id }, include: { service: true } });
   }));
   fastify.get('/holdings', { schema: { querystring: body({ memberId: id }, []) } }, request => service.listHoldings(request.query.memberId));
+  fastify.get('/service-records', { schema: { querystring: body({
+    date: { type: 'string', format: 'date' }, staffId: id,
+  }, []) } }, async request => {
+    const { date } = request.query;
+    const staffId = request.user.role === 'STYLIST' ? request.user.staffId : request.query.staffId;
+    const day = date ? shopDayRange(date, date) : null;
+    return db.packageUsage.findMany({
+      where: { ...(staffId ? { staffId } : {}), ...(day ? { usedAt: { gte: day.start, lte: day.end } } : {}) },
+      include: { holding: { select: { planName: true, member: { select: { id: true, name: true } }, plan: { select: { service: { select: { name: true } } } } } } },
+      orderBy: { usedAt: 'desc' }, take: 500,
+    });
+  });
   fastify.post('/holdings', { preHandler: manager, schema: { body: body({ memberId: id, planId: id, paidAmount: money,
     paymentMethod: { type: 'string', enum: paymentMethods }, requestKey }) } }, handle(request => service.purchase(request.body, request.user)));
-  fastify.post('/holdings/:id/redeem', { schema: { params, body: body({ requestKey, note: { type: 'string', maxLength: 500 } }, ['requestKey']) } },
+  fastify.post('/holdings/:id/redeem', { schema: { params, body: body({ requestKey, staffId: id, note: { type: 'string', maxLength: 500 } }, ['requestKey', 'staffId']) } },
     handle(request => service.redeem(request.params.id, request.body, request.user)));
   fastify.post('/usages/:id/reverse', { preHandler: manager, schema: { params, body: body({ reason: { type: 'string', minLength: 1, maxLength: 500 } }) } },
     handle(request => {

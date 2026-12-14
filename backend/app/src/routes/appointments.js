@@ -113,6 +113,7 @@ export default async function (fastify, opts) {
         where.status = status;
     }
 
+      if (request.user.role === 'STYLIST') where.assignedStaffId = request.user.staffId;
       const appointments = await prisma.appointment.findMany({
         where,
         include: {

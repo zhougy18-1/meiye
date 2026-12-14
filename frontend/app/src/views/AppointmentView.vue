@@ -3,7 +3,7 @@
     <!-- 头部区域 -->
     <div class="page-header">
       <h2 class="page-title">预约管理</h2>
-      <el-button type="primary" :icon="Plus" @click="handleAdd">新增预约</el-button>
+      <el-button v-if="userStore.userRole !== 'STYLIST'" type="primary" :icon="Plus" @click="handleAdd">新增预约</el-button>
     </div>
 
     <div class="filter-container">
@@ -70,7 +70,7 @@
             <el-tag :type="appointmentStatusTagType(row.status)" effect="light">{{ appointmentStatusText(row.status) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right" align="center">
+        <el-table-column v-if="userStore.userRole !== 'STYLIST'" label="操作" width="150" fixed="right" align="center">
           <template #default="{ row }">
             <el-button 
               v-if="row.transactionId"
@@ -113,6 +113,7 @@
 
 <script setup>
 import { ref, reactive, onMounted } from 'vue';
+import { useUserStore } from '@/stores/user';
 import { useRouter } from 'vue-router';
 import { useTransactionStore } from '@/stores/transaction';
 import { useSystemStore } from '@/stores/system';
@@ -128,6 +129,7 @@ import { CUSTOMER_TYPE_LABELS, SOURCE_CHANNEL_LABELS, UNLABELLED_TEXT } from '@/
 // --- 状态定义 ---
 const appointments = ref([]);
 const loading = ref(false);
+const userStore = useUserStore();
 const formComponent = ref(null);
 const router = useRouter();
 const transactionStore = useTransactionStore();
@@ -202,7 +204,7 @@ const handleAdd = () => {
 const handleFormSuccess = () => {
   fetchAppointments();
   // 核心修改：在表单成功后，刷新当日预约数
-  systemStore.fetchTodayAppointmentCount();
+  if (userStore.userRole !== 'STYLIST') systemStore.fetchTodayAppointmentCount();
 };
 
 const handleStatusCommand = async (command, id) => {

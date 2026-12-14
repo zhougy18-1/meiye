@@ -162,7 +162,11 @@ fastify.decorate("authenticate", async function(request, reply) {
       reply.code(401).send({ message: '会话已失效，请重新登录。' });
       return false;
     }
-    request.user = { id: currentUser.id, username: currentUser.username, role: currentUser.role };
+    if (currentUser.staffId) {
+      const staff = await prisma.staff.findUnique({ where: { id: currentUser.staffId }, select: { status: true } });
+      if (!staff || staff.status !== 'ACTIVE') { reply.code(401).send({ message: '员工账号已停用' }); return false; }
+    }
+    request.user = { id: currentUser.id, username: currentUser.username, role: currentUser.role, staffId: currentUser.staffId };
     return true;
   } catch (err) {
     reply.code(401).send({ message: '认证失败：令牌无效或已过期，请重新登录。' });

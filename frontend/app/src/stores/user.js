@@ -52,7 +52,7 @@ export const useUserStore = defineStore('user', {
 
         // --- 核心修复：登录成功后，在这里获取预约数 ---
         const systemStore = useSystemStore();
-        await systemStore.fetchTodayAppointmentCount();
+        if (['ADMIN', 'MANAGER'].includes(decoded.role)) await systemStore.fetchTodayAppointmentCount();
 
         // 启动token自动刷新管理
         tokenManager.restart();

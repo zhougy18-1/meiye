@@ -8,7 +8,7 @@
           <h2 class="page-title">收银台</h2>
         </div>
       </div>
-      <div class="daily-metrics" aria-label="今日经营概览">
+      <div v-if="userStore.userRole !== 'CASHIER'" class="daily-metrics" aria-label="今日经营概览">
         <div class="metric-card">
           <span class="metric-label">今日收款</span>
           <strong>{{ formatCurrency(todayRevenue) }}</strong>
@@ -19,6 +19,10 @@
         </div>
       </div>
     </header>
+
+    <el-alert v-if="pendingCheckout" type="warning" :closable="false" show-icon title="上次收银结果尚未确认，请先核对。">
+      <el-button type="warning" :loading="isSubmitting" @click="retryPendingCheckout">核对上次收银结果</el-button>
+    </el-alert>
 
     <div class="checkout-workspace">
       <section class="checkout-flow" aria-label="四步收银流程">
@@ -498,11 +502,24 @@ const getInitialForm = () => ({
   isManualTime: false,
 });
 const form = reactive(getInitialForm());
+const pendingCheckout = ref(null);
+async function retryPendingCheckout() {
+  if (!pendingCheckout.value?.payload || isSubmitting.value) return ElMessage.error('无法恢复上次开单，请联系管理员核对');
+  isSubmitting.value = true;
+  try {
+    await createTransaction(pendingCheckout.value.payload);
+    sessionStorage.removeItem('m77-pending-checkout');
+    pendingCheckout.value = null;
+    ElMessage.success('已确认上次收银成功');
+    await resetForm();
+  } finally { isSubmitting.value = false; }
+}
 
 // helper（撤销对话框需要的几个）
 const { formatServiceItems } = useTransactionFormatters();
 
 onMounted(() => {
+  try { pendingCheckout.value = JSON.parse(sessionStorage.getItem('m77-pending-checkout') || 'null'); } catch { pendingCheckout.value = { invalid: true }; }
   // systemConfig 不阻塞首屏，并发触发即可（仅影响撤销按钮显示）
   getSystemConfig()
     .then(c => { systemConfig.value = c; })
@@ -988,6 +1005,20 @@ const handleCheckout = async () => {
       };
     }
 
+    // Keep the same identity and payload until the server confirms the result.
+    const encoded = new TextEncoder().encode(JSON.stringify(submitData));
+    const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', encoded)), x => x.toString(16).padStart(2, '0')).join('');
+    const pendingName = 'm77-pending-checkout';
+    const pending = JSON.parse(sessionStorage.getItem(pendingName) || 'null');
+    if (pending && pending.hash !== hash) {
+      ElMessage.error('上次收银结果待确认，请恢复原开单内容重试或联系管理员核对');
+      return;
+    }
+    submitData.requestKey = pending?.requestKey || crypto.randomUUID();
+    const pendingState = { requestKey: submitData.requestKey, hash, payload: submitData };
+    sessionStorage.setItem(pendingName, JSON.stringify(pendingState));
+    pendingCheckout.value = pendingState;
+
     let apiCall;
     if (form.paymentMethod === PAYMENT_METHODS.MEMBER_CARD && cardPaymentMode.value === 'auto') {
       apiCall = createMultiCardTransaction(submitData);
@@ -995,6 +1026,8 @@ const handleCheckout = async () => {
       apiCall = createTransaction(submitData);
     }
     const result = await apiCall;
+    sessionStorage.removeItem(pendingName);
+    pendingCheckout.value = null;
     const smsStatus = result?.smsNotification?.status;
     if (smsStatus === 'PENDING') {
       ElMessage.success('结算成功，消费短信已加入发送队列');
@@ -1004,6 +1037,8 @@ const handleCheckout = async () => {
     await resetForm();
     await fetchTodayTransactions();
   } catch (error) {
+    // Validation failures do not commit a transaction; allow the user to correct them.
+    if ([400, 404, 422].includes(error?.response?.status)) { sessionStorage.removeItem('m77-pending-checkout'); pendingCheckout.value = null; }
     console.error('结算失败:', error);
     ElMessage.error('结算失败，请重试');
   } finally {

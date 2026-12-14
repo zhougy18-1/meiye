@@ -6,6 +6,7 @@
 <el-table :data="staffList" stripe v-loading="loading">
 <el-table-column prop="name" label="姓名" width="150" />
 <el-table-column prop="position" label="职位" width="150" />
+<el-table-column prop="shift" label="班次" width="130" />
 <el-table-column prop="sortOrder" label="排序" width="80" align="center">
   <template #default="{ row }">
     <el-tag v-if="row.sortOrder === 0" type="warning" size="small">默认</el-tag>
@@ -47,6 +48,8 @@
     <el-form-item label="职位" prop="position">
       <el-input v-model="form.position" />
     </el-form-item>
+    <el-form-item label="班次"><el-input v-model="form.shift" placeholder="例如：早班" /></el-form-item>
+    <el-form-item label="可提供护理"><el-switch v-model="form.canPerformService" /></el-form-item>
     <el-form-item label="联系电话" prop="phone">
       <el-input v-model="form.phone" />
     </el-form-item>
@@ -114,6 +117,8 @@ const getInitialForm = () => ({
 id: null,
 name: '',
 position: '',
+shift: '',
+canPerformService: false,
 phone: '',
 sortOrder: 99,
 countsCommission: true,

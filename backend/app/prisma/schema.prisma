@@ -129,6 +129,14 @@ model Transaction {
   @@index([memberId, isPending])
 }
 
+model CheckoutRequest {
+  requestKey String @id @db.VarChar(128)
+  requestHash String @db.VarChar(64)
+  actorId String @db.VarChar(191)
+  transactionId String? @unique @db.VarChar(191)
+  createdAt DateTime @default(now())
+}
+
 // 消费短信发送台账。不保存完整手机号，重试时从会员资料读取当前号码。
 model SmsNotification {
   id                String      @id @default(cuid())
@@ -195,6 +203,8 @@ model Staff {
   id               String        @id
   name             String
   position         String
+  shift            String?       @db.VarChar(100)
+  canPerformService Boolean      @default(false)
   phone            String?       @unique
   hireDate         DateTime      @default(now())
   status           StaffStatus   @default(ACTIVE)
@@ -244,6 +254,8 @@ model User {
   id            String         @id @default(cuid())
   username      String         @unique
   password      String
+  active        Boolean        @default(true)
+  authVersion   Int            @default(0)
   role          Role           @default(STYLIST)
   createdAt     DateTime       @default(now())
   staffId       String?        @unique
@@ -353,6 +365,7 @@ enum TransactionType {
 enum Role {
   ADMIN
   MANAGER
+  CASHIER
   STYLIST
   ASSISTANT
 }
@@ -445,6 +458,9 @@ model PackageUsage {
   usedAt         DateTime       @default(now())
   usedBy         String
   usedByName     String
+  staffId        String?        @db.VarChar(191)
+  staffName      String?        @db.VarChar(191)
+  remainingAfter Int?
   note           String?        @db.VarChar(500)
   reversedAt     DateTime?
   reversedBy     String?
@@ -453,6 +469,7 @@ model PackageUsage {
   holding        PackageHolding @relation(fields: [holdingId], references: [id], onDelete: Restrict)
 
   @@index([holdingId, usedAt])
+  @@index([staffId, usedAt])
 }
 
 // P0 缺口补齐：独立套餐退款/作废审计台账（依赖待决 Q-01/Q-02/Q-03/Q-04）。

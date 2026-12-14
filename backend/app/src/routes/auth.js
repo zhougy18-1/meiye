@@ -56,7 +56,7 @@ export default async function (fastify, opts) {
       }
       request.session.captcha = null;
     }
-    const user = await prisma.user.findUnique({ where: { username } });
+    const user = await prisma.user.findUnique({ where: { username }, include: { staff: true } });
     if (!isConfiguredShopAccount(user)) {
       return reply.code(401).send({ message: '用户名或密码错误' });
     }
@@ -104,7 +104,7 @@ export default async function (fastify, opts) {
 
     const storedToken = await prisma.refreshToken.findUnique({
       where: { token: hashRefreshToken(refreshToken) },
-      include: { user: true }
+      include: { user: { include: { staff: true } } }
     });
 
     if (!storedToken || storedToken.expiresAt < new Date() || !isConfiguredShopAccount(storedToken.user)
