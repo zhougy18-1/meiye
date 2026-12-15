@@ -3,6 +3,8 @@
 import prisma from '../db/prisma.js';
 import { generateId } from '../utils/id.js';
 import { createServiceSchema, updateServiceSchema } from '../schemas/services.js';
+import { writeBusinessAudit } from '../services/auditBusiness.js';
+const state = ({ name, standardPrice, status, sortOrder, noDiscount }) => ({ name, standardPrice, status, sortOrder, noDiscount });
 
 export default async function (fastify, opts) {
   const adminOnlyAccess = { onRequest: [fastify.authenticate, fastify.hasRole('ADMIN')] };
@@ -10,7 +12,7 @@ export default async function (fastify, opts) {
   // 创建新服务项目
   fastify.post('/', { ...adminOnlyAccess, schema: createServiceSchema }, async (request, reply) => {
     const { name, standardPrice, status, sortOrder, noDiscount } = request.body;
-    const newService = await prisma.service.create({
+    const newService = await prisma.$transaction(async tx => { const created = await tx.service.create({
       data: {
         id: generateId(),
         name,
@@ -19,7 +21,7 @@ export default async function (fastify, opts) {
         sortOrder: sortOrder || 99,
         noDiscount: noDiscount || false,
       },
-    });
+    }); await writeBusinessAudit(tx, request.user, { action:'service-create', targetType:'service', targetId:created.id, after:state(created), method:'POST' }); return created; });
     return newService;
   });
 
@@ -44,7 +46,7 @@ export default async function (fastify, opts) {
   fastify.put('/:id', { ...adminOnlyAccess, schema: updateServiceSchema }, async (request, reply) => {
     const { id } = request.params;
     const { name, standardPrice, status, sortOrder, noDiscount } = request.body;
-    const updatedService = await prisma.service.update({
+    const updatedService = await prisma.$transaction(async tx => { await tx.$queryRaw`SELECT id FROM Service WHERE id = ${id} FOR UPDATE`; const before = await tx.service.findUniqueOrThrow({where:{id}}); const updated = await tx.service.update({
       where: { id },
       data: {
         name,
@@ -53,7 +55,7 @@ export default async function (fastify, opts) {
         sortOrder: sortOrder !== undefined ? sortOrder : 99,
         noDiscount: noDiscount !== undefined ? noDiscount : false,
       },
-    });
+    }); await writeBusinessAudit(tx, request.user, { action:'service-update', targetType:'service', targetId:id, before:state(before), after:state(updated), method:'PUT' }); return updated; });
     return updatedService;
   });
 
@@ -62,27 +64,28 @@ export default async function (fastify, opts) {
     const { id } = request.params;
     
     // 安全检查：确保服务项目存在且已下架
-    const service = await prisma.service.findUnique({ where: { id } });
+    return prisma.$transaction(async tx => { await tx.$queryRaw`SELECT id FROM Service WHERE id = ${id} FOR UPDATE`; const service = await tx.service.findUnique({ where: { id } });
     if (!service) {
-      return reply.code(404).send({ message: '服务项目不存在' });
+      throw Object.assign(new Error('服务项目不存在'), { statusCode: 404 });
     }
     if (service.status !== 'UNAVAILABLE') {
-      return reply.code(400).send({ message: '删除失败：必须先将服务项目下架。' });
+      throw Object.assign(new Error('删除失败：必须先将服务项目下架。'), { statusCode: 400 });
     }
 
     // 检查是否有关联的交易记录，如果有则阻止删除
-    const relatedTransactions = await prisma.transactionItem.count({
+    const relatedTransactions = await tx.transactionItem.count({
         where: { serviceId: id }
     });
     if (relatedTransactions > 0) {
-        return reply.code(400).send({ message: '删除失败：该服务项目已产生消费记录，无法删除。' });
+        throw Object.assign(new Error('删除失败：该服务项目已产生消费记录，无法删除。'), { statusCode: 400 });
     }
 
     // 在此处，您还可以检查是否有关联的预约记录，并决定如何处理
     // ...
 
-    await prisma.service.delete({ where: { id } });
+    await tx.service.delete({ where: { id } });
+    await writeBusinessAudit(tx, request.user, { action:'service-delete', targetType:'service', targetId:id, before:state(service), after:{deleted:true}, method:'DELETE' });
     
-    return { message: '服务项目已删除' };
+    return { message: '服务项目已删除' }; });
   });
 }

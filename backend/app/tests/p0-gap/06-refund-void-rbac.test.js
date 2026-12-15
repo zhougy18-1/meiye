@@ -103,7 +103,7 @@ describe('AC-01/AC-02 退款 / 作废', () => {
     assert.equal(first.status, 200);
 
     const redeem = await post(`/api/packages/holdings/${holding.id}/redeem`, {
-      token: adminToken, body: { requestKey: scope.key('redeem-after-refund') },
+      token: adminToken, body: { requestKey: scope.key('redeem-after-refund'), staffId: DEMO.staffId },
     });
     assert.equal(redeem.status, 409, `终态卡不得扣次: ${redeem.status} ${redeem.text}`);
     assert.equal(await prisma.packageUsage.count({ where: { holdingId: holding.id } }), 0);
@@ -128,7 +128,7 @@ describe('AC-01/AC-02 退款 / 作废', () => {
     assert.equal((await prisma.packageHolding.findUnique({ where: { id: holding.id } })).status, 'REFUNDED');
   });
 
-  test('VOID：状态 VOID、无退款金额、次数归零、审计 action=VOID；MANAGER 亦可操作', async () => {
+  test('VOID：状态 VOID、无退款金额、次数归零、审计 action=VOID；MANAGER 不可操作', async () => {
     const h1 = await makeHolding();
     const r1 = await post(`/api/packages/holdings/${h1.id}/void`, {
       token: adminToken, body: voidBody(scope.key('void-admin')),
@@ -145,8 +145,8 @@ describe('AC-01/AC-02 退款 / 作废', () => {
     const r2 = await post(`/api/packages/holdings/${h2.id}/void`, {
       token: managerToken, body: voidBody(scope.key('void-manager')),
     });
-    assert.equal(r2.status, 200, `MANAGER 作废应成功: ${r2.status} ${r2.text}`);
-    assert.equal((await prisma.packageHolding.findUnique({ where: { id: h2.id } })).status, 'VOID');
+    assert.equal(r2.status, 403, `MANAGER 作废应拒绝: ${r2.status} ${r2.text}`);
+    assert.equal((await prisma.packageHolding.findUnique({ where: { id: h2.id } })).status, 'ACTIVE');
   });
 
   test('边界：超额退款 400、缺审批人 400、作废忽略多传金额、不存在资源 404', async () => {
@@ -178,7 +178,7 @@ describe('AC-01/AC-02 退款 / 作废', () => {
       '作废不得因多传金额而产生退款金额');
     assert.equal(extra.json.holding.status, 'VOID');
 
-    for (const role of ['ADMIN', 'MANAGER']) {
+    for (const role of ['ADMIN']) {
       const r = await post('/api/packages/holdings/qa-no-such-holding/refund', {
         token: tokenFor(role), body: refundBody(scope.key('refund-404')),
       });
@@ -188,14 +188,14 @@ describe('AC-01/AC-02 退款 / 作废', () => {
 });
 
 describe('AC-07 权限双层矩阵（后端 403，不依赖前端隐藏）', () => {
-  test('refund / void：ADMIN·MANAGER 200，STYLIST·ASSISTANT 403，未认证 401（完整合法 body）', async () => {
+  test('refund / void：ADMIN 200，其余角色 403，未认证 401（完整合法 body）', async () => {
     // 每个权限探测都用独立 holding，避免状态互相影响
     for (const endpoint of ['refund', 'void']) {
       const legal = endpoint === 'refund'
         ? () => refundBody(scope.key('rbac-refund'))
         : () => voidBody(scope.key('rbac-void'));
 
-      for (const role of ['STYLIST', 'ASSISTANT']) {
+      for (const role of ['STYLIST', 'CASHIER']) {
         const h = await makeHolding();
         const r = await post(`/api/packages/holdings/${h.id}/${endpoint}`, {
           token: tokenFor(role), body: legal(),
@@ -217,24 +217,24 @@ describe('AC-07 权限双层矩阵（后端 403，不依赖前端隐藏）', () 
       const hManager = await makeHolding();
       assert.equal((await post(`/api/packages/holdings/${hManager.id}/${endpoint}`, {
         token: managerToken, body: legal(),
-      })).status, 200);
+      })).status, 403);
     }
   });
 
-  test('audits 四级可读 200 / 未认证 401；status 变更低权限 403；redeem 四级可读可扣 200', async () => {
+  test('audits 仅老板可读；status 变更低权限 403；老板、店长和收银可扣次', async () => {
     const h = await makeHolding({ totalUses: 6, remainingUses: 6 });
     await post(`/api/packages/holdings/${h.id}/refund`, {
       token: adminToken, body: refundBody(scope.key('rbac-audit')),
     });
-    for (const role of ['ADMIN', 'MANAGER', 'STYLIST', 'ASSISTANT']) {
+    for (const role of ['ADMIN', 'MANAGER', 'STYLIST', 'CASHIER']) {
       const r = await get(`/api/packages/holdings/${h.id}/audits`, { token: tokenFor(role) });
-      assert.equal(r.status, 200, `${role} 读取审计应 200: ${r.status} ${r.text}`);
-      assert.ok(Array.isArray(r.json) && r.json.length === 1);
+      assert.equal(r.status, role === 'ADMIN' ? 200 : 403, `${role} 读取审计权限错误: ${r.status} ${r.text}`);
+      if (role === 'ADMIN') assert.ok(Array.isArray(r.json) && r.json.length === 1);
     }
     assert.equal((await get(`/api/packages/holdings/${h.id}/audits`)).status, 401);
 
     const h2 = await makeHolding();
-    for (const role of ['STYLIST', 'ASSISTANT']) {
+    for (const role of ['STYLIST', 'CASHIER']) {
       const r = await patch(`/api/packages/holdings/${h2.id}/status`, {
         token: tokenFor(role), body: { status: 'PAUSED' },
       });
@@ -243,16 +243,16 @@ describe('AC-07 权限双层矩阵（后端 403，不依赖前端隐藏）', () 
     assert.equal((await prisma.packageHolding.findUnique({ where: { id: h2.id } })).status, 'ACTIVE');
 
     const h3 = await makeHolding({ totalUses: 6, remainingUses: 6 });
-    for (const role of ['ADMIN', 'MANAGER', 'STYLIST', 'ASSISTANT']) {
+    for (const role of ['ADMIN', 'MANAGER', 'STYLIST', 'CASHIER']) {
       const r = await post(`/api/packages/holdings/${h3.id}/redeem`, {
-        token: tokenFor(role), body: { requestKey: scope.key('rbac-redeem') },
+        token: tokenFor(role), body: { requestKey: scope.key('rbac-redeem'), staffId: DEMO.staffId },
       });
-      assert.equal(r.status, 200, `${role} 扣次应 200: ${r.status} ${r.text}`);
+      assert.equal(r.status, role === 'STYLIST' ? 403 : 200, `${role} 扣次权限错误: ${r.status} ${r.text}`);
     }
-    assert.equal((await prisma.packageHolding.findUnique({ where: { id: h3.id } })).remainingUses, 2);
+    assert.equal((await prisma.packageHolding.findUnique({ where: { id: h3.id } })).remainingUses, 3);
   });
 
-  test('经营报表 / 短信台账 / 系统配置：STYLIST·ASSISTANT 一律 403，未认证 401', async () => {
+  test('经营报表 / 短信台账 / 系统配置：STYLIST·CASHIER 一律 403，未认证 401', async () => {
     const q = { startDate: '2026-11-01', endDate: '2026-11-30' };
     const paths = [
       ['/api/reports/business', q],
@@ -261,13 +261,13 @@ describe('AC-07 权限双层矩阵（后端 403，不依赖前端隐藏）', () 
       ['/api/sms-notifications/config', null],
     ];
     for (const [p, query] of paths) {
-      for (const role of ['STYLIST', 'ASSISTANT']) {
+      for (const role of ['STYLIST', 'CASHIER']) {
         const r = await get(p, { token: tokenFor(role), query });
         assert.equal(r.status, 403, `${role} GET ${p} 应 403: ${r.status} ${r.text}`);
       }
       assert.equal((await get(p, { query })).status, 401);
       assert.equal((await get(p, { token: adminToken, query })).status, 200);
-      assert.equal((await get(p, { token: managerToken, query })).status, 200);
+      assert.equal((await get(p, { token: managerToken, query })).status, 403);
     }
   });
 });

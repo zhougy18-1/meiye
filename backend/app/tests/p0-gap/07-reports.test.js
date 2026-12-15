@@ -105,7 +105,7 @@ async function expectedTotalRevenue(start, end) {
     where: { transactionTime: { gte: start, lte: end } },
   });
   return txs
-    .filter(t => t.transactionType !== 'PENDING_CLEAR' && t.transactionType !== 'CARD_PURCHASE')
+    .filter(t => ['NORMAL', 'PENDING_CLEAR'].includes(t.transactionType))
     .reduce((acc, t) => acc.plus(dec(t.actualPaidAmount).abs()), new Decimal(0))
     .toFixed(2);
 }

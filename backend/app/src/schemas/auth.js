@@ -5,6 +5,7 @@ export const loginSchema = {
     required: ['username', 'password'],
     properties: {
       username: { type: 'string', minLength: 1, maxLength: 50 },
+      mode: { type: 'string', enum: ['username', 'phone'] },
       password: { type: 'string', minLength: 1, maxLength: 100 },
       captchaText: { type: 'string', maxLength: 10 },
       trustDevice: { type: 'boolean' }

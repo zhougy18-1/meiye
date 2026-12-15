@@ -27,15 +27,21 @@
             <h2 id="login-heading" class="form-title">欢迎回来</h2>
             <p class="form-subtitle">登录您的门店经营管理工作台</p>
           </div>
+          <el-radio-group v-model="loginMode" class="login-mode" aria-label="登录方式">
+            <el-radio-button value="username">原账号</el-radio-button><el-radio-button value="phone">手机号密码</el-radio-button><el-radio-button value="code">短信验证码</el-radio-button>
+          </el-radio-group>
           <el-form ref="formRef" :model="form" :rules="rules" @keyup.enter="handleLogin" label-position="top" aria-label="账号登录">
-            <el-form-item prop="username" label="账号">
-              <el-input v-model="form.username" placeholder="请输入账号" size="large" :prefix-icon="User" autocomplete="username" />
+            <el-form-item prop="username" :label="loginMode === 'username' ? '账号' : '手机号'">
+              <el-input v-model="form.username" :placeholder="loginMode === 'username' ? '请输入账号' : '请输入手机号'" size="large" :prefix-icon="User" autocomplete="username" />
             </el-form-item>
-            <el-form-item prop="password" label="密码">
+            <el-form-item v-if="loginMode !== 'code'" prop="password" label="密码">
               <el-input v-model="form.password" type="password" placeholder="请输入密码" size="large" show-password :prefix-icon="Lock" autocomplete="current-password" />
             </el-form-item>
+            <el-form-item v-else prop="code" label="短信验证码">
+              <div class="captcha-wrapper"><el-input v-model="form.code" placeholder="请输入 6 位验证码" maxlength="6" size="large" /><el-button :disabled="codeBusy" :loading="codeBusy" @click="sendCode">发送验证码</el-button></div>
+            </el-form-item>
             
-            <el-form-item v-if="loginConfig.showCaptcha" prop="captchaText" label="验证码">
+            <el-form-item v-if="loginMode !== 'code' && loginConfig.showCaptcha" prop="captchaText" label="图形验证码">
               <div class="captcha-wrapper">
                 <el-input v-model="form.captchaText" placeholder="请输入验证码" size="large" />
                 <button v-if="captchaImage" type="button" class="captcha-button" title="点击刷新验证码" @click="refreshCaptcha">
@@ -68,6 +74,7 @@ import { useUserStore } from '@/stores/user';
 import { User, Lock } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 import { getSystemConfig } from '@/api/config.js';
+import { requestLoginCode } from '@/api/auth.js';
 import appConfig from '@/config/app.js';
 
 const loginConfig = reactive({
@@ -81,20 +88,30 @@ const formRef = ref(null);
 const loading = ref(false);
 const captchaImage = ref('');
 const trustDevice = ref(false);
+const loginMode = ref('username');
+const codeBusy = ref(false);
 
 const form = reactive({
   username: '',
   password: '',
   captchaText: '',
+  code: '',
 });
 
 const rules = computed(() => ({
-  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
-  password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
-  captchaText: loginConfig.showCaptcha 
+  username: [{ required: true, message: '请输入账号或手机号', trigger: 'blur' }, ...(loginMode.value === 'username' ? [] : [{ pattern: /^1[3-9]\d{9}$/, message: '请输入有效手机号', trigger: 'blur' }])],
+  password: loginMode.value !== 'code' ? [{ required: true, message: '请输入密码', trigger: 'blur' }] : [],
+  code: loginMode.value === 'code' ? [{ required: true, pattern: /^\d{6}$/, message: '请输入 6 位验证码', trigger: 'blur' }] : [],
+  captchaText: loginMode.value !== 'code' && loginConfig.showCaptcha
     ? [{ required: true, message: '请输入验证码', trigger: 'blur' }]
     : []
 }));
+async function sendCode() {
+  if (!/^1[3-9]\d{9}$/.test(form.username)) return ElMessage.warning('请输入有效手机号');
+  codeBusy.value = true;
+  try { const response = await requestLoginCode({ phone: form.username }); ElMessage.success(response.testCode ? `测试验证码：${response.testCode}` : response.message); }
+  finally { codeBusy.value = false; }
+}
 
 const refreshCaptcha = () => {
   captchaImage.value = `/api/auth/captcha?t=${new Date().getTime()}`;
@@ -124,11 +141,8 @@ const handleLogin = async () => {
     if (!valid) return;
     loading.value = true;
     try {
-      const loginPayload = {
-        ...form,
-        trustDevice: trustDevice.value
-      };
-      await userStore.login(loginPayload);
+      if (loginMode.value === 'code') await userStore.loginByCode({ phone: form.username, code: form.code, trustDevice: trustDevice.value });
+      else await userStore.login({ username: form.username, password: form.password, captchaText: form.captchaText, trustDevice: trustDevice.value, mode: loginMode.value });
 
       ElMessage.success('登录成功！');
       router.replace(route.query.redirect || '/'); 

@@ -4,7 +4,7 @@ import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   prisma, createScope, P0_GAP_POLICIES, getSmsRuntimeConfig,
-  queueConsumptionSms, dispatchSmsNotification, applyReceipt, SmsReceiptError, ROLES,
+  queueTransactionSms, dispatchSmsNotification, applyReceipt, SmsReceiptError, ROLES,
   post, get, tokenFor, DEMO, waitFor, dec,
 } from './_helpers.js';
 
@@ -49,6 +49,7 @@ describe('AC-05/AC-06 短信失败不影响收银 + 八态回执', () => {
   test('真实收银：交易 200、outbox 与交易同事务落库、台账状态合法且手机号脱敏', async () => {
     const r = await post('/api/transactions', { token: adminToken, body: {
       memberId, customerName: scope.key('txname'),
+      requestKey: scope.key('checkout'),
       serviceIds: [DEMO.service2Id], paymentMethod: 'CASH',
       notes: 'qa-p05-real-checkout',
     } });
@@ -144,7 +145,7 @@ describe('AC-05/AC-06 短信失败不影响收银 + 八态回执', () => {
     assert.match(qaRow.amount, /^\d+\.\d{2}$/);
     assert.match(qaRow.balanceAfter, /^\d+\.\d{2}$/);
 
-    for (const role of ['STYLIST', 'ASSISTANT']) {
+    for (const role of ['STYLIST', 'CASHIER']) {
       const r = await get('/api/sms-notifications', { token: tokenFor(role) });
       assert.equal(r.status, 403, `${role} 访问短信台账应 403: ${r.status} ${r.text}`);
     }
@@ -159,15 +160,16 @@ describe('AC-05/AC-06 短信失败不影响收银 + 八态回执', () => {
     const cb = '/api/sms-notifications/receipts/callback';
     const body = { providerRequestId: 'qa-no-such-rid', terminalStatus: 'DELIVERED' };
     assert.equal((await post(cb, { body })).status, 401);
-    for (const role of ['STYLIST', 'ASSISTANT']) {
+    for (const role of ['STYLIST', 'CASHIER']) {
       const r = await post(cb, { token: tokenFor(role), body });
       assert.equal(r.status, 403, `${role} 回调应 403: ${r.status} ${r.text}`);
     }
-    for (const role of ['ADMIN', 'MANAGER']) {
+    for (const role of ['ADMIN']) {
       const r = await post(cb, { token: tokenFor(role), body });
       assert.equal(r.status, 404, `${role} 在默认关闭时应 404: ${r.status} ${r.text}`);
       assert.match(r.text, /未启用/);
     }
+    assert.equal((await post(cb, { token: tokenFor('MANAGER'), body })).status, 403);
   });
 
   test('回执状态机 applyReceipt：ACCEPTED→DELIVERED/REJECTED、终态幂等、SIMULATED 拒绝、文本脱敏', async () => {
@@ -249,7 +251,7 @@ describe('AC-05/AC-06 短信失败不影响收银 + 八态回执', () => {
       transactionTime: new Date(), notes: 'qa-p05-invalid-phone',
     } });
     // queueConsumptionSms 对无效手机号直接写 SKIPPED
-    const skipped = await queueConsumptionSms(prisma, tx);
+    const skipped = await queueTransactionSms(prisma, tx);
     assert.ok(skipped, '无效手机号也应留台账');
     assert.equal(skipped.status, 'SKIPPED');
     assert.match(skipped.errorMessage || '', /手机号格式无效/);

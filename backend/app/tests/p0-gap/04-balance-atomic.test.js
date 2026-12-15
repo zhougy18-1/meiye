@@ -36,6 +36,7 @@ async function makeCard(balance) {
 
 const txBody = (cardId, tag) => ({
   memberId, customerName: scope.key('tx'), cardId,
+  requestKey: scope.key('checkout'),
   serviceIds: [qaServiceId], paymentMethod: 'MEMBER_CARD',
   notes: `qa-p04-${tag}`,
 });
@@ -145,12 +146,12 @@ describe('AC-09/AC-10 会员卡余额并发扣减', () => {
     }
   });
 
-  test('权限双层：交易撤销 STYLIST/ASSISTANT 403、未认证 401；系统配置仅 ADMIN 可改', async () => {
+  test('权限双层：交易撤销 STYLIST/CASHIER 403、未认证 401；系统配置仅 ADMIN 可改', async () => {
     const card = await makeCard('20.00');
     const created = await post('/api/transactions', { token: adminToken, body: txBody(card.id, 'rbac') });
     assert.equal(created.status, 200);
     const txId = created.json.id;
-    for (const role of ['STYLIST', 'ASSISTANT']) {
+    for (const role of ['STYLIST', 'CASHIER']) {
       const r = await post(`/api/transactions/${txId}/void`, {
         token: tokenFor(role), body: { reason: 'QA 越权撤销' },
       });
@@ -161,7 +162,7 @@ describe('AC-09/AC-10 会员卡余额并发扣减', () => {
     })).status, 401);
     assert.equal((await cardBalance(card.id)).toFixed(2), '10.00', '越权撤销不得改动余额');
 
-    for (const role of ['STYLIST', 'ASSISTANT', 'MANAGER']) {
+    for (const role of ['STYLIST', 'CASHIER', 'MANAGER']) {
       const r = await patch('/api/configs', { token: tokenFor(role), body: {} });
       assert.equal(r.status, 403, `${role} 改系统配置应 403: ${r.status} ${r.text}`);
     }

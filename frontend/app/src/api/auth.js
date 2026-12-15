@@ -26,3 +26,5 @@ export const logout = () => {
     data: {},
   });
 };
+export const requestLoginCode = data => request({ url: '/auth/phone-code', method: 'post', data });
+export const loginWithPhoneCode = data => request({ url: '/auth/phone-login', method: 'post', data });

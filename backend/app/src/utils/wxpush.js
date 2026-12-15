@@ -5,6 +5,9 @@ const WXPUSH_URL = process.env.WXPUSH_URL;
 const WXPUSH_TOKEN = process.env.WXPUSH_TOKEN;
 
 export async function sendNotification(data) {
+  // Tests must never call an external messaging endpoint, even if inherited
+  // environment variables contain a real provider configuration.
+  if (process.env.NODE_ENV === 'test') return { success: false, reason: 'disabled_in_test' };
   if (!WXPUSH_URL || !WXPUSH_TOKEN) {
     console.log('[WxPush] Not configured, skipping notification');
     return { success: false, reason: 'not_configured' };

@@ -42,8 +42,6 @@ test('manager route allowlist rejects sensitive operations', () => {
     ['PATCH', '/api/appointments/example/status'],
   ]) assert.equal(managerMayAccess(method, path), true, `${method} ${path}`);
   for (const [method, path] of [
-    ['GET', '/api/reports'],
-    ['GET', '/api/sms-notifications'],
     ['PATCH', '/api/users/manager/password'],
     ['PUT', '/api/members/example'],
     ['POST', '/api/transactions/example/void'],
@@ -77,7 +75,7 @@ test('manager responses mask nested phones while owner responses retain them', (
   assert.equal(JSON.parse(maskManagerPayload('MANAGER', JSON.stringify(original))).phone, '138****5678');
 });
 
-test('Fastify private API requires login and rejects manager report access', async () => {
+test('Fastify private API requires login and allows manager reports while blocking void', async () => {
   const app = Fastify();
   app.addHook('onRequest', (request, reply) => enforceShopAccess(request, reply, async (req, res) => {
     const role = req.headers['x-test-role'];
@@ -96,7 +94,7 @@ test('Fastify private API requires login and rejects manager report access', asy
     assert.equal(manager.statusCode, 200);
     assert.equal(manager.json().data[0].phone, '138****5678');
     const report = await app.inject({ url: '/api/reports', headers: { 'x-test-role': 'MANAGER' } });
-    assert.equal(report.statusCode, 403);
+    assert.equal(report.statusCode, 200);
     const voided = await app.inject({ method: 'POST', url: '/api/transactions/tx/void', headers: { 'x-test-role': 'MANAGER' } });
     assert.equal(voided.statusCode, 403);
     const owner = await app.inject({ url: '/api/members', headers: { 'x-test-role': 'ADMIN' } });

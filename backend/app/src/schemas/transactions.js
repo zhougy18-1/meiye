@@ -19,8 +19,9 @@ const manualPriceAdjustment = {
 export const createTransactionSchema = {
   body: {
     type: 'object',
-    required: ['serviceIds', 'paymentMethod'],
+    required: ['serviceIds', 'paymentMethod', 'requestKey'],
     properties: {
+      requestKey: { type: 'string', minLength: 8, maxLength: 128, pattern: '^[a-zA-Z0-9_-]+$' },
       memberId: { type: ['string', 'null'], maxLength: 191 },
       customerName: { type: ['string', 'null'], maxLength: 100 },
       staffId: { type: ['string', 'null'], maxLength: 191 },

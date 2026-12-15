@@ -13,6 +13,56 @@ import { applyAuth } from '../utils/applyAuth.js';
 import { shopTodayRange, shopDayRange } from '../utils/shopTime.js';
 import { dispatchSmsSoon, queueTransactionSms } from '../services/sms.js';
 import { transactionSearchWhere } from '../utils/shopAccess.js';
+import { createHash } from 'node:crypto';
+
+const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
+  ? Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])])) : value;
+async function replayCheckout(request, reply) {
+  const previous = await prisma.checkoutRequest.findUnique({ where: { requestKey: request.body.requestKey } });
+  if (!previous) return null;
+  if (previous.actorId !== request.user.id || previous.requestHash !== request.checkoutHash) {
+    reply.code(409).send({ message: '请求编号已用于其他交易' });
+    return true;
+  }
+  if (!previous.transactionId) {
+    reply.code(409).send({ message: '交易处理中，请使用同一请求重试' });
+    return true;
+  }
+  const transaction = await prisma.transaction.findUnique({ where: { id: previous.transactionId }, include: {
+    member: true, staff: true, items: { include: { service: true } }, smsNotification: { select: { id: true, status: true } },
+  } });
+  if (!transaction) {
+    reply.code(409).send({ message: '原交易已撤销或无法查询，请联系管理员核对' });
+    return true;
+  }
+  reply.send(transaction);
+  return true;
+}
+async function claimCheckout(tx, request) {
+  await tx.checkoutRequest.create({ data: { requestKey: request.body.requestKey, requestHash: request.checkoutHash, actorId: request.user.id } });
+}
+async function finishCheckout(tx, request, transactionId) {
+  await tx.checkoutRequest.update({ where: { requestKey: request.body.requestKey }, data: { transactionId } });
+  const sale = await tx.transaction.findUnique({ where: { id: transactionId } });
+  // Used card rows have been locked by the atomic debit in this transaction.
+  // Other cards in the member-wide display snapshot are not audit evidence.
+  const usedCards = (sale.balanceSnapshot?.cards || []).filter(card => card.isUsed);
+  await tx.actionLog.create({ data: {
+    actorId: request.user.id, actorName: request.user.username, actorRole: request.user.role,
+    method: 'POST', path: 'business:checkout', statusCode: 200, targetType: 'transaction', targetId: transactionId,
+    ...(usedCards.length && { beforeState: { cards: usedCards.map(card => ({ cardId: card.cardId, balance: new Decimal(card.balanceBefore).toFixed(2) })) } }),
+    afterState: { memberId: sale.memberId, paymentMethod: sale.paymentMethod, totalAmount: sale.totalAmount.toString(), actualPaidAmount: sale.actualPaidAmount.toString(), cards: usedCards.map(card => ({ cardId: card.cardId, balance: new Decimal(card.balanceAfter).toFixed(2) })) }, completedAt: new Date(),
+  } });
+}
+async function lockCheckoutAppointment(tx, request) {
+  const id = request.body.appointmentId;
+  if (!id) return;
+  await tx.$queryRaw`SELECT id FROM Appointment WHERE id = ${id} FOR UPDATE`;
+  const appointment = await tx.appointment.findUnique({ where: { id } });
+  if (!appointment || appointment.status !== 'COMPLETED' || appointment.transactionId || (appointment.memberId || null) !== (request.body.memberId || null)) {
+    const error = new Error('预约未完成、已开单或客户不匹配，请刷新后核对'); error.statusCode = 409; throw error;
+  }
+}
 
 // 取卡的有效折扣率：自定义折扣卡用 customDiscountRate，否则用卡类型的折扣率。
 // 计费必须与展示折扣（同样优先 customDiscountRate）保持一致。
@@ -218,6 +268,8 @@ async function handleSmartCardPayment(request, reply, memberId, serviceIds, manu
 
   // 执行多卡支付事务
   const result = await prisma.$transaction(async (tx) => {
+    await claimCheckout(tx, request);
+    await lockCheckoutAppointment(tx, request);
     // 原子扣减所有使用的卡余额
     for (const detail of paymentDetails) {
       await atomicDecrementBalance(tx, detail.cardId, detail.actualPaid);
@@ -242,6 +294,7 @@ async function handleSmartCardPayment(request, reply, memberId, serviceIds, manu
       data: {
         id: await generateUniqueId(tx.transaction),
         memberId: memberId,
+        staffId: request.body.staffId || null,
         customerName: customerName || null,
         summary: '项目消费',
         totalAmount: totalAmount.toNumber(),
@@ -262,6 +315,8 @@ async function handleSmartCardPayment(request, reply, memberId, serviceIds, manu
       }
     });
 
+    await finishCheckout(tx, request, newTransaction.id);
+    if (request.body.appointmentId) await tx.appointment.update({ where: { id: request.body.appointmentId }, data: { transactionId: newTransaction.id, status: 'BILLED' } });
     // 创建交易明细
     const transactionItems = Object.keys(serviceQuantities).map(serviceId => ({
       id: generateId(),
@@ -277,7 +332,7 @@ async function handleSmartCardPayment(request, reply, memberId, serviceIds, manu
 
     const smsNotification = await queueTransactionSms(tx, newTransaction);
     return { newTransaction, transactionItems, paymentDetails, smsNotification };
-  });
+  }, { isolationLevel: 'ReadCommitted' });
 
   dispatchSmsSoon(result.smsNotification?.id, request.log);
 
@@ -301,6 +356,9 @@ export default async function (fastify, opts) {
 
   // --- 创建一笔新消费 (手动选卡或非会员) ---
   fastify.post('/', { schema: createTransactionSchema }, async (request, reply) => {
+    request.checkoutHash = createHash('sha256').update(JSON.stringify(canonical(request.body))).digest('hex');
+    if (await replayCheckout(request, reply)) return reply;
+    try {
     const {
       memberId,
       customerName,
@@ -435,6 +493,8 @@ export default async function (fastify, opts) {
       }
 
       const result = await prisma.$transaction(async (tx) => {
+        await claimCheckout(tx, request);
+        await lockCheckoutAppointment(tx, request);
         let balanceSnapshot = null;
 
         if (cardUsed) {
@@ -482,10 +542,11 @@ export default async function (fastify, opts) {
           },
         });
         
+        await finishCheckout(tx, request, newTransaction.id);
         if (appointmentId) {
             await tx.appointment.update({
                 where: { id: appointmentId },
-                data: { status: 'COMPLETED' }
+                data: { status: 'BILLED' }
             });
         }
 
@@ -495,7 +556,7 @@ export default async function (fastify, opts) {
         });
         const smsNotification = await queueTransactionSms(tx, newTransaction);
         return { transactionRecord, smsNotification };
-      });
+      }, { isolationLevel: 'ReadCommitted' });
 
       dispatchSmsSoon(result.smsNotification?.id, request.log);
       const transactionRecord = result.transactionRecord;
@@ -511,6 +572,10 @@ export default async function (fastify, opts) {
       };
 
       return finalResult;
+    } catch (error) {
+      if (error.code === 'P2002' && await replayCheckout(request, reply)) return reply;
+      throw error;
+    }
 
 
   });
@@ -742,7 +807,7 @@ export default async function (fastify, opts) {
 
   // --- 撤销交易接口 ---
   fastify.post('/:transactionId/void', {
-    onRequest: [fastify.authenticate, fastify.hasRole(['ADMIN', 'MANAGER'])],
+    onRequest: [fastify.authenticate, fastify.hasRole('ADMIN')],
     schema: voidTransactionSchema
   }, async (request, reply) => {
     const { transactionId } = request.params;
@@ -1001,7 +1066,16 @@ export default async function (fastify, opts) {
         }
       });
 
+      const restoredCards = balanceRestored.filter(item => item.cardId && Number.isFinite(item.amountRestored) && Number.isFinite(item.newBalance));
+      await tx.actionLog.create({ data: {
+        actorId: request.user.id, actorName: request.user.username, actorRole: request.user.role, method: 'POST', path: 'business:checkout-void', statusCode: 200,
+        targetType: 'transaction', targetId: transaction.id,
+        beforeState: { exists: true, paymentMethod: transaction.paymentMethod, actualPaidAmount: transaction.actualPaidAmount.toString(), cards: restoredCards.map(item => ({ cardId: item.cardId, balance: new Decimal(item.newBalance).minus(item.amountRestored).toFixed(2) })) },
+        afterState: { exists: false, voidLogId: voidLog.id, cards: restoredCards.map(item => ({ cardId: item.cardId, balance: new Decimal(item.newBalance).toFixed(2) })) }, completedAt: new Date(),
+      } });
+
       // 5.6 删除交易记录
+      await tx.appointment.updateMany({ where: { transactionId: transaction.id, status: 'BILLED' }, data: { status: 'COMPLETED' } });
       await tx.transaction.delete({
         where: { id: transactionId }
       });

@@ -29,11 +29,16 @@ import bookingRoutes from './routes/booking.js';
 import packagesRoutes from './routes/packages.js';
 import smsNotificationRoutes from './routes/smsNotifications.js';
 import memberMigrationRoutes from './routes/memberMigrations.js';
+import salaryRoutes from './routes/salaries.js';
+import wechatMockRoutes from './routes/wechatMock.js';
+import { drainMockOutbox } from './services/wechatMockOutbox.js';
 import tokenCleaner from './utils/tokenCleaner.js';
 import smsDispatcher from './utils/smsDispatcher.js';
 import prisma from './db/prisma.js';
 import { credentialVersion, isConfiguredShopAccount } from './utils/shopIdentity.js';
 import { enforceShopAccess, maskManagerPayload } from './utils/shopAccess.js';
+import { beginActionAudit, finishActionAudit } from './services/actionAudit.js';
+import { logRequest } from './utils/logRequest.js';
 
 // Fastify 5.12 起数字跳数一律按不信任处理（校验不了直连的对端），填数字等于没开：
 // 生产环境拿不到 https 协议，Secure 的 session cookie 不下发，登录不了。宁可启动时报错
@@ -44,6 +49,7 @@ if (/^\d+$/.test(process.env.TRUST_PROXY || '')) {
 const fastify = Fastify({
   logger: {
     level: process.env.LOG_LEVEL || 'info',
+    serializers: { req: logRequest },
     redact: {
       paths: [
         'req.headers.authorization',
@@ -162,7 +168,11 @@ fastify.decorate("authenticate", async function(request, reply) {
       reply.code(401).send({ message: '会话已失效，请重新登录。' });
       return false;
     }
-    request.user = { id: currentUser.id, username: currentUser.username, role: currentUser.role };
+    if (currentUser.staffId) {
+      const staff = await prisma.staff.findUnique({ where: { id: currentUser.staffId }, select: { status: true } });
+      if (!staff || staff.status !== 'ACTIVE') { reply.code(401).send({ message: '员工账号已停用' }); return false; }
+    }
+    request.user = { id: currentUser.id, username: currentUser.username, role: currentUser.role, staffId: currentUser.staffId };
     return true;
   } catch (err) {
     reply.code(401).send({ message: '认证失败：令牌无效或已过期，请重新登录。' });
@@ -180,6 +190,27 @@ fastify.addHook('onSend', async (request, reply, payload) => {
   return maskManagerPayload(request.user?.role, payload);
 });
 
+// Persist an intent before running a mutation. If completion recording fails,
+// the durable pending record remains available for investigation.
+fastify.addHook('preHandler', async (request, reply) => {
+  try {
+    request.actionAudit = await beginActionAudit(prisma, request);
+  } catch (error) {
+    request.log.error({ err: error }, '操作日志初始化失败，拒绝执行');
+    return reply.code(503).send({ message: '操作日志不可用，请稍后重试' });
+  }
+});
+fastify.addHook('onSend', async (request, reply, payload) => {
+  try {
+    // Authenticated requests rejected before preHandler did not mutate data,
+    // but should still leave a record of the denied operation.
+    if (!request.actionAudit && reply.statusCode >= 400) request.actionAudit = await beginActionAudit(prisma, request);
+    await finishActionAudit(prisma, request.actionAudit, reply, payload);
+  }
+  catch (error) { request.log.error({ err: error, auditId: request.actionAudit?.id }, '操作日志未完成，请核查'); }
+  return payload;
+});
+
 // --- RBAC 角色权限校验装饰器 ---
 fastify.decorate("hasRole", (requiredRoles) => {
   return async function(request, reply) {
@@ -188,6 +219,10 @@ fastify.decorate("hasRole", (requiredRoles) => {
       reply.code(403).send({ message: '权限不足，禁止访问此资源。' });
     }
   }
+});
+
+fastify.get('/api/audit-logs', { onRequest: [fastify.authenticate, fastify.hasRole('ADMIN')], schema: { querystring: { type: 'object', properties: { take: { type: 'integer', minimum: 1, maximum: 200, default: 100 } }, additionalProperties: false } } }, async request => {
+  return prisma.actionLog.findMany({ orderBy: { occurredAt: 'desc' }, take: request.query.take || 100 });
 });
 
 // --- 全局错误处理器 ---
@@ -251,6 +286,25 @@ fastify.get('/api/health', async (request, reply) => {
 // （register 选项里的 config.rateLimit 不会下沉到 plugin 内的路由，必须挂在每个路由上）
 fastify.register(authRoutes, { prefix: '/api/auth' });
 
+if (process.env.NODE_ENV === 'test' && process.env.WECHAT_MOCK_ENABLED === 'true') {
+  const dbUrl = new URL(process.env.DATABASE_URL || '');
+  if (!['127.0.0.1', 'localhost'].includes(dbUrl.hostname) || !/(?:^|[_-])test(?:$|[_-])/i.test(dbUrl.pathname)) {
+    throw new Error('微信模拟仅允许连接本机隔离测试库');
+  }
+  fastify.register(wechatMockRoutes, { prefix: '/api/test/wechat' });
+  let timer, inFlight;
+  const drain = () => {
+    if (!inFlight) inFlight = drainMockOutbox(prisma, fastify.log).catch(error => fastify.log.error({ err: error }, '模拟通知队列扫描失败')).finally(() => { inFlight = null; });
+    return inFlight;
+  };
+  fastify.addHook('onReady', async () => {
+    await drain();
+    timer = setInterval(drain, 2000);
+    timer.unref();
+  });
+  fastify.addHook('onClose', async () => { clearInterval(timer); if (inFlight) await inFlight; });
+}
+
 // 基础访问权限
 fastify.register(memberRoutes, { prefix: '/api/members', ...generalAccess });
 fastify.register(transactionRoutes, { prefix: '/api/transactions', ...generalAccess });
@@ -281,6 +335,7 @@ fastify.register(packagesRoutes, { prefix: '/api/packages' });
 // 短信发送台账和失败重试，仅店长/管理员可查看。
 fastify.register(smsNotificationRoutes, { prefix: '/api/sms-notifications' });
 fastify.register(memberMigrationRoutes, { prefix: '/api/member-migrations' });
+fastify.register(salaryRoutes, { prefix: '/api/salaries' });
 
 // 启动服务
 const start = async () => {

@@ -4,6 +4,8 @@ import prisma from '../db/prisma.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { updateConfigSchema, updateBookingCodeSchema } from '../schemas/configs.js';
+import { writeBusinessAudit } from '../services/auditBusiness.js';
+const configState = value => ({enableLoginCaptcha:value.enableLoginCaptcha,enableTransactionVoid:value.enableTransactionVoid,voidEnabledAt:value.voidEnabledAt});
 
 // 简单的内存缓存用于密码尝试次数限制
 const passwordAttempts = new Map();
@@ -154,9 +156,15 @@ export default async function (fastify, opts) {
       updateData.voidEnabledAt = null;
     }
 
-    const updatedConfig = await prisma.systemConfig.update({
+    const updatedConfig = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM SystemConfig WHERE id = 1 FOR UPDATE`;
+      const before = await tx.systemConfig.findUniqueOrThrow({where:{id:1}});
+      const updated = await tx.systemConfig.update({
       where: { id: 1 },
       data: updateData,
+      });
+      await writeBusinessAudit(tx, request.user, { action:'system-config-update', targetType:'systemConfig', targetId:1, before:configState(before), after:configState(updated) });
+      return updated;
     });
     return updatedConfig;
   });
@@ -177,12 +185,18 @@ export default async function (fastify, opts) {
       newCode = crypto.randomBytes(4).toString('hex');
     }
 
-    const updatedConfig = await prisma.systemConfig.update({
+    const updatedConfig = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM SystemConfig WHERE id = 1 FOR UPDATE`;
+      const before = await tx.systemConfig.findUniqueOrThrow({where:{id:1}});
+      const updated = await tx.systemConfig.update({
       where: { id: 1 },
       data: {
         bookingCode: newCode,
         bookingCodeUpdatedAt: new Date()
       }
+      });
+      await writeBusinessAudit(tx, request.user, { action:'booking-code-update', targetType:'systemConfig', targetId:1, before:{bookingCodeSet:!!before.bookingCode,bookingCodeUpdatedAt:before.bookingCodeUpdatedAt}, after:{bookingCodeSet:!!updated.bookingCode,bookingCodeUpdatedAt:updated.bookingCodeUpdatedAt} });
+      return updated;
     });
 
     return {

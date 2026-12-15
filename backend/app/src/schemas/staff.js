@@ -6,6 +6,8 @@ const staffBody = {
   properties: {
     name: { type: 'string', minLength: 1, maxLength: 50 },
     position: { type: 'string', minLength: 1, maxLength: 50 },
+    shift: { type: ['string', 'null'], maxLength: 100 },
+    canPerformService: { type: 'boolean' },
     phone: { type: ['string', 'null'], maxLength: 20 },
     status: { type: 'string', enum: statusEnum },
     countsCommission: { type: 'boolean' },
@@ -22,6 +24,8 @@ export const updateStaffSchema = {
     properties: {
       name: { type: 'string', minLength: 1, maxLength: 50 },
       position: { type: 'string', minLength: 1, maxLength: 50 },
+      shift: { type: ['string', 'null'], maxLength: 100 },
+      canPerformService: { type: 'boolean' },
       phone: { type: ['string', 'null'], maxLength: 20 },
       status: { type: 'string', enum: statusEnum },
       countsCommission: { type: 'boolean' },

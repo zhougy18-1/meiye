@@ -11,6 +11,10 @@ import {
 import { applyAuth } from '../utils/applyAuth.js';
 import { shopDayRange, shopTodayRange } from '../utils/shopTime.js';
 import { computeDailyCapacity, assertNoBedConflict, BedConflictError } from '../utils/bookingCapacity.js';
+import { reserveStaff, SchedulingError } from '../services/appointmentScheduling.js';
+import { processMockOutbox } from '../services/wechatMockOutbox.js';
+import { appointmentRequestHash, appointmentReplay } from '../services/appointmentRequest.js';
+import { writeBusinessAudit } from '../services/auditBusiness.js';
 
 export default async function (fastify, opts) {
   applyAuth(fastify, opts);
@@ -40,13 +44,23 @@ export default async function (fastify, opts) {
   });
 
   fastify.post('/', { schema: createAppointmentSchema }, async (request, reply) => {
+    const hash = appointmentRequestHash(request.body), requestKey = request.body.requestKey, actorId = request.user.id;
+    const replay = async () => {
+      const prior = await appointmentReplay(prisma, requestKey, actorId, hash);
+      if (!prior) return null;
+      if (prior.conflict) return reply.code(409).send({ message: '请求编号已用于其他预约或原预约不可用' });
+      return reply.send(prior.appointment);
+    };
+    if (await replay()) return reply;
 
     const {
         memberId,
         customerName,
         customerPhone,
         appointmentTime,
+        endTime,
         assignedStaffId,
+        packageHoldingId,
         serviceIds,
         notes,
         customerType,
@@ -63,21 +77,31 @@ export default async function (fastify, opts) {
     // 陷阱 T-06：店内 POST 原无任何冲突检测，本轮只新增床位冲突，
     // 不补手机号/员工 ±1h 检测（既有检测只在公开 booking.js，属不变更项）。
     const appointmentDate = new Date(appointmentTime);
+    const endDate = new Date(endTime);
+    if (!Number.isFinite(appointmentDate.getTime()) || !Number.isFinite(endDate.getTime()) || endDate <= appointmentDate) {
+      return reply.code(400).send({ message: '请选择有效的开始与结束时间' });
+    }
     const timeRangeStart = new Date(appointmentDate.getTime() - 60 * 60 * 1000);
     const timeRangeEnd = new Date(appointmentDate.getTime() + 60 * 60 * 1000);
-    try {
-      await assertNoBedConflict(prisma, bedId, { start: timeRangeStart, end: timeRangeEnd });
-    } catch (error) {
-      if (error instanceof BedConflictError) return reply.code(error.statusCode).send({ message: error.message });
-      throw error;
-    }
-
-      const newAppointment = await prisma.appointment.create({
+      try {
+      const newAppointment = await prisma.$transaction(async tx => {
+        await tx.appointmentRequest.create({ data: { requestKey, actorId, requestHash: hash } });
+        await assertNoBedConflict(tx, bedId, { start: timeRangeStart, end: timeRangeEnd });
+        await reserveStaff(tx, assignedStaffId, appointmentDate, endDate);
+        if (packageHoldingId) {
+          const holding = await tx.packageHolding.findUnique({ where: { id: packageHoldingId }, include: { plan: true } });
+          if (!holding || !memberId || holding.memberId !== memberId || holding.status !== 'ACTIVE' || holding.remainingUses < 1 || (holding.expiresAt && holding.expiresAt <= appointmentDate) || !serviceIds.includes(holding.plan.serviceId)) {
+            throw new SchedulingError('请选择属于该客户且可用于所选项目的有效套餐', 400);
+          }
+        }
+        const created = await tx.appointment.create({
         data: {
-          id: await generateUniqueId(prisma.appointment),
+          id: await generateUniqueId(tx.appointment),
           customerName: customerName || '非会员用户',
           customerPhone: linkedMember?.phone || customerPhone,
           appointmentTime: appointmentDate,
+          endTime: endDate,
+          packageHoldingId: packageHoldingId || null,
           notes,
           status: 'PENDING',
           services: { connect: serviceIds.map(id => ({ id })) },
@@ -94,7 +118,33 @@ export default async function (fastify, opts) {
           services: true,
         },
       });
+        await tx.actionLog.create({ data: {
+          actorId, actorName: request.user.username, actorRole: request.user.role,
+          method: 'POST', path: 'business:appointment-create', statusCode: 200,
+          targetType: 'appointment', targetId: created.id,
+          afterState: { status: created.status, memberId: created.memberId, assignedStaffId: created.assignedStaffId, appointmentTime: created.appointmentTime.toISOString(), endTime: created.endTime?.toISOString() || null },
+          completedAt: new Date(),
+        } });
+        await tx.appointmentRequest.update({ where: { requestKey }, data: { appointmentId: created.id } });
+        if (process.env.NODE_ENV === 'test' && process.env.WECHAT_MOCK_ENABLED === 'true' && created.memberId) {
+          await tx.wechatMockOutbox.create({ data: { appointmentId: created.id, memberId: created.memberId } });
+        }
+        return created;
+      }, { isolationLevel: 'ReadCommitted' });
+      if (process.env.NODE_ENV === 'test' && process.env.WECHAT_MOCK_ENABLED === 'true' && newAppointment.memberId) {
+        try {
+          await processMockOutbox(prisma, newAppointment.id);
+        } catch (error) {
+          request.log.error({ err: error }, 'test-only simulated appointment notification failed');
+        }
+      }
       return newAppointment;
+      } catch (error) {
+        if (error.code === 'P2002' && await replay()) return reply;
+        if (error instanceof BedConflictError) return reply.code(error.statusCode).send({ message: error.message });
+        if (error instanceof SchedulingError) return reply.code(error.statusCode).send({ message: error.message });
+        throw error;
+      }
 
   });
 
@@ -113,6 +163,7 @@ export default async function (fastify, opts) {
         where.status = status;
     }
 
+      if (request.user.role === 'STYLIST') where.assignedStaffId = request.user.staffId;
       const appointments = await prisma.appointment.findMany({
         where,
         include: {
@@ -130,11 +181,19 @@ export default async function (fastify, opts) {
       const { id } = request.params;
       const { status } = request.body;
 
-          const updatedAppointment = await prisma.appointment.update({
-              where: { id },
-              data: { status },
-          });
-          return updatedAppointment;
+      const transitions = { PENDING: ['CONFIRMED', 'EXPIRED'], CONFIRMED: ['ARRIVED', 'EXPIRED'], ARRIVED: ['IN_SERVICE', 'EXPIRED'], IN_SERVICE: ['COMPLETED'], COMPLETED: [] };
+      const result = await prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM Appointment WHERE id = ${id} FOR UPDATE`;
+        const current = await tx.appointment.findUnique({ where: { id } });
+        if (!current) return { error: 404, message: '预约不存在' };
+        if (current.status === status) return { appointment: current };
+        if (!transitions[current.status]?.includes(status)) return { error: 409, message: '预约状态不能这样变更' };
+        const updated = await tx.appointment.update({ where: { id }, data: { status } });
+        await writeBusinessAudit(tx, request.user, { action: 'appointment-status', targetType: 'appointment', targetId: id, before: { status: current.status }, after: { status: updated.status } });
+        return { appointment: updated };
+      });
+      if (result.error) return reply.code(result.error).send({ message: result.message });
+      return result.appointment;
 
   });
 }

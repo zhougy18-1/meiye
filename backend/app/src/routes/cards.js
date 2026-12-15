@@ -7,6 +7,7 @@ import { issueWithTransactionSchema } from '../schemas/cards.js';
 import { idParam } from '../schemas/common.js';
 import { applyAuth } from '../utils/applyAuth.js';
 import { queueTransactionSms, dispatchSmsSoon } from '../services/sms.js';
+import { memberAudit, cardState } from '../services/memberAudit.js';
 
 export default async function (fastify, opts) {
   applyAuth(fastify, opts);
@@ -74,14 +75,14 @@ export default async function (fastify, opts) {
           },
         });
 
+        await memberAudit(tx, request, 'card-purchase', 'card', newCard.id, null,
+          { ...cardState(newCard), transactionId: newTransaction.id, paymentMethod: newTransaction.paymentMethod, amount: newTransaction.actualPaidAmount.toString() });
         // 办卡/充值也推送短信通知（会员需开启短信通知且手机号合法）
         const smsNotification = await queueTransactionSms(tx, newTransaction);
-        dispatchSmsSoon(smsNotification?.id, request.log);
-
-        return { newCard };
+        return { newCard, smsNotificationId: smsNotification?.id };
       });
-
-      return result;
+      dispatchSmsSoon(result.smsNotificationId, request.log);
+      return { newCard: result.newCard };
   });
 
   // 会员卡不提供物理删除：有余额或有交易历史的卡删除会破坏资金与历史记录完整性，

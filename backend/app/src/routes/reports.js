@@ -87,10 +87,10 @@ export default async function (fastify, opts) {
     // 判断是否为办卡/充值记录（历史数据已由 migration 回填类型）
     const isCardPurchase = (t) => t.transactionType === 'CARD_PURCHASE';
 
-    // 总消费按消费发生日统计：挂账当天计入（金额为负取绝对值），
-    // 清账日不再计（排除 PENDING_CLEAR，否则一笔挂账计两次），排除办卡/充值
+    // 营业收入按实际收款日统计：只计已收款的服务交易和挂账清账，
+    // 不计未收款挂账，也不计办卡/充值（充值单独由 totalRecharge 返回）。
     const consumptionTransactions = transactions
-      .filter(t => t.transactionType !== 'PENDING_CLEAR' && !isCardPurchase(t));
+      .filter(t => ['NORMAL', 'PENDING_CLEAR'].includes(t.transactionType) && !isCardPurchase(t));
     const totalConsumption = consumptionTransactions
       .reduce((sum, t) => sum.plus(new Decimal(t.actualPaidAmount).abs()), new Decimal(0));
 
@@ -114,7 +114,7 @@ export default async function (fastify, opts) {
       .reduce((sum, t) => sum.plus(new Decimal(t.actualPaidAmount).abs()), new Decimal(0));
 
     return {
-      totalRevenue: totalConsumption.toFixed(2),  // 总消费（服务消费，按发生日，含挂账）
+      totalRevenue: totalConsumption.toFixed(2),  // 营业收入（实际收款，套餐扣次不折钱）
       pendingAmount: pendingAmount.toFixed(2),  // 当期新增挂账（未收款部分）
       cardConsumption: cardConsumption.toFixed(2),  // 会员卡消费（卡耗）
       totalRecharge: totalRecharge.toFixed(2),  // 充值金额
@@ -126,8 +126,8 @@ export default async function (fastify, opts) {
   });
 
   // 月度营业对比：最近 12 个月，口径与 /business 一致
-  // （总消费按发生日、含挂账取绝对值、排除清账与办卡；充值只算 CARD_PURCHASE；
-  //   卡耗 = 正常卡消费 + 用卡清账；客数按消费发生日去重，清账不算到店）
+  // （营业收入按实际收款交易取值，含挂账清账、排除未收款挂账与办卡；充值只算 CARD_PURCHASE；
+  //   卡耗 = 正常卡消费 + 用卡清账；客数按已收款交易去重）
   fastify.get('/business/monthly', { schema: monthlyBusinessSchema }, async () => {
     const { months, start, end } = shopMonthWindow(12);
     // P0 缺口补齐：月度套餐口径与 /business 共用同一组 helper，按门店本地月份分桶。
@@ -157,7 +157,7 @@ export default async function (fastify, opts) {
       const isCardPurchase = t.transactionType === 'CARD_PURCHASE';
       if (isCardPurchase) {
         b.recharge = b.recharge.plus(amount);
-      } else if (t.transactionType !== 'PENDING_CLEAR') {
+      } else if (['NORMAL', 'PENDING_CLEAR'].includes(t.transactionType)) {
         b.revenue = b.revenue.plus(amount.abs());
         b.customers.add(t.memberId || t.id);
       }

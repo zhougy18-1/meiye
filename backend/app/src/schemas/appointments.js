@@ -3,18 +3,21 @@
 import { P0_GAP_POLICIES } from '../config/p0GapPolicies.js';
 
 const nullableEnum = values => ({ type: ['string', 'null'], enum: [...values, null] });
-const appointmentStatusEnum = ['PENDING', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'NO_SHOW'];
+const appointmentStatusEnum = ['PENDING', 'CONFIRMED', 'ARRIVED', 'IN_SERVICE', 'COMPLETED', 'BILLED', 'EXPIRED', 'CANCELLED', 'NO_SHOW'];
 
 export const createAppointmentSchema = {
   body: {
     type: 'object',
-    required: ['customerPhone', 'appointmentTime', 'serviceIds'],
+    required: ['requestKey', 'customerPhone', 'appointmentTime', 'endTime', 'serviceIds'],
     properties: {
+      requestKey: { type: 'string', minLength: 1, maxLength: 128 },
       memberId: { type: ['string', 'null'], maxLength: 191 },
       customerName: { type: ['string', 'null'], maxLength: 50 },
       customerPhone: { type: 'string', minLength: 1, maxLength: 20 },
       appointmentTime: { type: 'string', minLength: 1 },
+      endTime: { type: 'string', minLength: 1 },
       assignedStaffId: { type: ['string', 'null'], maxLength: 191 },
+      packageHoldingId: { type: ['string', 'null'], maxLength: 191 },
       serviceIds: {
         type: 'array',
         items: { type: 'string', minLength: 1, maxLength: 191 },

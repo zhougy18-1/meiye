@@ -9,6 +9,7 @@ import { idParam } from '../schemas/common.js';
 import { applyAuth } from '../utils/applyAuth.js';
 import { queueTransactionSms, dispatchSmsSoon } from '../services/sms.js';
 import { memberSearchWhere } from '../utils/shopAccess.js';
+import { memberAudit, memberState, cardState } from '../services/memberAudit.js';
 import {
   createMemberSchema,
   updateMemberSchema,
@@ -38,9 +39,10 @@ export default async function (fastify, opts) {
         }
       }
       
-      const newMember = await prisma.member.create({
+      const newMember = await prisma.$transaction(async tx => {
+      const created = await tx.member.create({
         data: {
-          id: await generateUniqueId(prisma.member),
+          id: await generateUniqueId(tx.member),
           name,
           phone,
           gender,
@@ -49,6 +51,9 @@ export default async function (fastify, opts) {
           smsNotificationEnabled,
           notes,
         },
+      });
+      await memberAudit(tx, request, 'member-create', 'member', created.id, null, memberState(created));
+      return created;
       });
 
       return newMember;
@@ -236,7 +241,10 @@ export default async function (fastify, opts) {
       }
     }
 
-    const updatedMember = await prisma.member.update({
+    const updatedMember = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM Member WHERE id = ${id} FOR UPDATE`;
+    const before = await tx.member.findUnique({ where: { id } });
+    const updated = await tx.member.update({
         where: { id },
         data: {
           name,
@@ -248,6 +256,12 @@ export default async function (fastify, opts) {
           notes,
         },
       });
+      await memberAudit(tx, request, 'member-update', 'member', id, memberState(before), {
+        ...memberState(updated), phoneChanged: before?.phone !== updated.phone,
+        birthdayChanged: before?.birthday?.getTime() !== updated.birthday?.getTime(), notesChanged: before?.notes !== updated.notes,
+      });
+      return updated;
+    });
       return updatedMember;
 
   });
@@ -259,22 +273,31 @@ export default async function (fastify, opts) {
   fastify.delete('/:id', { ...managerAndAdminAccess, schema: { params: idParam } }, async (request, reply) => {
     const { id } = request.params;
 
-    const activeCards = await prisma.card.findMany({
+    const outcome = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM Member WHERE id = ${id} FOR UPDATE`;
+    const before = await tx.member.findUnique({ where: { id } });
+    const activeCards = await tx.card.findMany({
       where: { memberId: id, status: 'ACTIVE', balance: { gt: 0 } }
     });
     if (activeCards.length > 0) {
-      return reply.code(400).send({ message: '注销失败：该会员名下仍有带余额的有效卡。' });
+      return null;
     }
 
-    const updatedMember = await prisma.member.update({
+    const cards = await tx.card.findMany({ where: { memberId: id }, select: { id: true, status: true } });
+    const updatedMember = await tx.member.update({
       where: { id },
       data: { status: 'DELETED' },
     });
 
-    await prisma.card.updateMany({
+    await tx.card.updateMany({
       where: { memberId: id },
       data: { status: 'FROZEN' }
     });
+    await memberAudit(tx, request, 'member-deactivate', 'member', id,
+      { ...memberState(before), cards }, { ...memberState(updatedMember), cards: cards.map(card => ({ id: card.id, status: 'FROZEN' })) });
+    return updatedMember;
+    });
+    if (!outcome) return reply.code(400).send({ message: '注销失败：该会员名下仍有带余额的有效卡。' });
     
     return { message: '会员已注销' };
   });
@@ -298,6 +321,9 @@ export default async function (fastify, opts) {
     // 或者需要手动处理关联，以防止外键约束失败。
     // 为了数据完整性，我们选择解除关联，而不是删除历史记录。
     await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM Member WHERE id = ${id} FOR UPDATE`;
+      const lockedMember = await tx.member.findUnique({ where: { id } });
+      if (!lockedMember || lockedMember.status !== 'DELETED') throw httpError(409, '会员状态已变化，请刷新后重试');
       // 1. 保存会员姓名到交易记录，然后解除关联
       await tx.transaction.updateMany({
         where: { memberId: id },
@@ -322,6 +348,7 @@ export default async function (fastify, opts) {
       await tx.member.delete({
         where: { id: id }
       });
+      await memberAudit(tx, request, 'member-purge', 'member', id, memberState(lockedMember), { deleted: true });
     });
 
     return { message: '会员数据已彻底清除。' };
@@ -341,9 +368,10 @@ export default async function (fastify, opts) {
         return reply.code(404).send({ message: '卡类型不存在' });
       }
 
-      const newCard = await prisma.card.create({
+      const newCard = await prisma.$transaction(async tx => {
+      const created = await tx.card.create({
         data: {
-          id: await generateUniqueId(prisma.card),
+          id: await generateUniqueId(tx.card),
           member: {
             connect: { id: memberId },
           },
@@ -357,6 +385,9 @@ export default async function (fastify, opts) {
         include: {
           cardType: true,
         },
+      });
+      await memberAudit(tx, request, 'card-issue', 'card', created.id, null, cardState(created));
+      return created;
       });
 
       return newCard;
@@ -427,9 +458,10 @@ export default async function (fastify, opts) {
       return { message: '挂账添加成功', pendingPayment };
     }
 
-    const transaction = await prisma.transaction.create({
+    const { transaction, smsNotification } = await prisma.$transaction(async tx => {
+    const transaction = await tx.transaction.create({
       data: {
-        id: await generateUniqueId(prisma.transaction),
+        id: await generateUniqueId(tx.transaction),
         memberId: id,
         totalAmount: -amount, // 负金额表示欠款
         actualPaidAmount: -amount,
@@ -441,9 +473,12 @@ export default async function (fastify, opts) {
         transactionTime: createdAt ? new Date(createdAt) : new Date()
       }
     });
-
-    // 挂账也推送短信通知（会员需开启短信通知且手机号合法）
-    const smsNotification = await queueTransactionSms(prisma, transaction);
+    await memberAudit(tx, request, 'pending-create', 'transaction', transaction.id, null,
+      { memberId: id, isPending: true, amount: new Decimal(amount).toFixed(2) });
+    const smsNotification = await queueTransactionSms(tx, transaction);
+    return { transaction, smsNotification };
+    });
+    // 事务提交后再派发短信；失败不会破坏已提交的账务。
     dispatchSmsSoon(smsNotification?.id, request.log);
 
     // 返回兼容格式
@@ -469,7 +504,7 @@ export default async function (fastify, opts) {
         where: { id: pendingId }
       });
 
-      if (!pendingTransaction || !pendingTransaction.isPending) {
+      if (!pendingTransaction || pendingTransaction.memberId !== id || !pendingTransaction.isPending) {
         throw httpError(404, '挂账记录不存在或已结清');
       }
 
@@ -530,7 +565,7 @@ export default async function (fastify, opts) {
       }
 
       // 5. 创建清账记录
-      await tx.transaction.create({
+      const clearing = await tx.transaction.create({
         data: {
           id: await generateUniqueId(tx.transaction),
           memberId: id,
@@ -547,6 +582,10 @@ export default async function (fastify, opts) {
           transactionTime: new Date()
         }
       });
+      const used = balanceSnapshot?.cards?.find(card => card.cardId === cardId && card.isUsed);
+      await memberAudit(tx, request, 'pending-clear', 'transaction', pendingId,
+        { memberId: id, isPending: true, amount: pendingAmount.toFixed(2), ...(used && { cardId, balance: new Decimal(used.balanceBefore).toFixed(2) }) },
+        { isPending: false, clearingId: clearing.id, paymentMethod, ...(used && { cardId, balance: new Decimal(used.balanceAfter).toFixed(2) }) });
     });
 
     const successMessage = paymentMethod === 'MEMBER_CARD' 
@@ -580,13 +619,14 @@ export default async function (fastify, opts) {
       const claimed = await tx.transaction.updateMany({
         where: {
           memberId: id,
+          id: { in: pendingTransactions.map(item => item.id) },
           transactionType: 'PENDING',
           isPending: true
         },
         data: { isPending: false }
       });
-      if (claimed.count === 0) {
-        return;
+      if (claimed.count !== pendingTransactions.length) {
+        throw httpError(409, '挂账状态已变化，请刷新后重试');
       }
 
       // 3. 用 Decimal 累加总挂账金额（禁止 JS number 直接加减金额）
@@ -669,7 +709,7 @@ export default async function (fastify, opts) {
         : `${clearNotesPrefix}:${pendingIds}`;
 
       // 7. 创建批量清账记录
-      await tx.transaction.create({
+      const clearing = await tx.transaction.create({
         data: {
           id: await generateUniqueId(tx.transaction),
           memberId: id,
@@ -686,6 +726,10 @@ export default async function (fastify, opts) {
           transactionTime: new Date()
         }
       });
+      const used = balanceSnapshot?.cards?.find(card => card.cardId === cardId && card.isUsed);
+      await memberAudit(tx, request, 'pending-clear-all', 'member', id,
+        { pendingIds: pendingTransactions.map(item => item.id), totalAmount: totalAmountDec.toFixed(2), ...(used && { cardId, balance: new Decimal(used.balanceBefore).toFixed(2) }) },
+        { pendingIds: [], clearingId: clearing.id, paymentMethod, ...(used && { cardId, balance: new Decimal(used.balanceAfter).toFixed(2) }) });
     });
 
     const successMessage = paymentMethod === 'MEMBER_CARD' 

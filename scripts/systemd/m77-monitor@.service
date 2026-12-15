@@ -1,0 +1,7 @@
+[Unit]
+Description=M77 local health and backup checks for store %i
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/m77/%i-monitor.env
+ExecStart=/opt/m77/bin/monitor-store.sh

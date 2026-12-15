@@ -1,0 +1,15 @@
+[Unit]
+Description=M77 backend for store %i
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/m77/%i.env
+WorkingDirectory=/srv/m77/stores/%i/current/backend/app
+ExecStart=/usr/bin/env pnpm start
+Restart=on-failure
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

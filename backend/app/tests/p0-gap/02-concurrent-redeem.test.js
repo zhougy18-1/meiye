@@ -50,7 +50,7 @@ describe('AC-01/AC-02 并发扣次不超扣', () => {
     const results = await Promise.all(
       Array.from({ length: 8 }, () => post(
         `/api/packages/holdings/${holding.id}/redeem`,
-        { token: adminToken, body: { requestKey: scope.key('redeem'), note: 'QA 并发扣次' } },
+        { token: adminToken, body: { requestKey: scope.key('redeem'), staffId: DEMO.staffId, note: 'QA 并发扣次' } },
       )),
     );
     const ok = results.filter(r => r.status === 200);
@@ -66,7 +66,7 @@ describe('AC-01/AC-02 并发扣次不超扣', () => {
     const holding = await makeHolding(3);
     const settled = await Promise.allSettled(
       Array.from({ length: 8 }, () => service.redeem(
-        holding.id, { requestKey: scope.key('svc-redeem'), note: 'QA' }, ACTOR,
+        holding.id, { requestKey: scope.key('svc-redeem'), staffId: DEMO.staffId, note: 'QA' }, ACTOR,
       )),
     );
     const fulfilled = settled.filter(s => s.status === 'fulfilled');
@@ -84,8 +84,8 @@ describe('AC-01/AC-02 并发扣次不超扣', () => {
     const service = createPackageService(prisma);
     const holding = await makeHolding(3);
     const requestKey = scope.key('dup-redeem');
-    const a = await service.redeem(holding.id, { requestKey }, ACTOR);
-    const b = await service.redeem(holding.id, { requestKey }, ACTOR);
+    const a = await service.redeem(holding.id, { requestKey, staffId: DEMO.staffId }, ACTOR);
+    const b = await service.redeem(holding.id, { requestKey, staffId: DEMO.staffId }, ACTOR);
     assert.equal(b.usage.id, a.usage.id, '重复 requestKey 必须返回同一条扣次记录');
     await assertLedger(holding.id, 1, 3);
   });
@@ -96,7 +96,7 @@ describe('AC-01/AC-02 并发扣次不超扣', () => {
       const holding = await makeHolding(3);
       await prisma.packageHolding.update({ where: { id: holding.id }, data: { status } });
       await assert.rejects(
-        () => service.redeem(holding.id, { requestKey: scope.key('blocked') }, ACTOR),
+        () => service.redeem(holding.id, { requestKey: scope.key('blocked'), staffId: DEMO.staffId }, ACTOR),
         (e) => e.statusCode === 409,
         `${status} 状态应拒绝扣次`,
       );
@@ -114,7 +114,7 @@ describe('AC-01/AC-02 并发扣次不超扣', () => {
       data: { expiresAt: new Date(Date.now() - 86400000) },
     });
     await assert.rejects(
-      () => service.redeem(holding.id, { requestKey: scope.key('expired') }, ACTOR),
+      () => service.redeem(holding.id, { requestKey: scope.key('expired'), staffId: DEMO.staffId }, ACTOR),
       (e) => e.statusCode === 409 && /过期/.test(e.message),
     );
     const after = await prisma.packageHolding.findUnique({ where: { id: holding.id } });

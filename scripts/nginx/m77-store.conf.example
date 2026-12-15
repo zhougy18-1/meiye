@@ -1,0 +1,15 @@
+# Replace STORE_HOST, STORE_ID and STORE_PORT for each independently configured store.
+# All store current symlinks may point to the same immutable release.
+server {
+    listen 80;
+    server_name STORE_HOST;
+    root /srv/m77/stores/STORE_ID/current/frontend/app/dist;
+    index index.html;
+    location /api/ {
+        proxy_pass http://127.0.0.1:STORE_PORT;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+    location / { try_files $uri $uri/ /index.html; }
+}

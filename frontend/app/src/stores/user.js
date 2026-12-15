@@ -1,7 +1,7 @@
 // frontend/app/src/stores/user.js
 
 import { defineStore } from 'pinia';
-import { login as loginApi, logout as logoutApi, refreshToken as refreshTokenApi } from '@/api/auth';
+import { login as loginApi, logout as logoutApi, refreshToken as refreshTokenApi, loginWithPhoneCode } from '@/api/auth';
 import { jwtDecode } from 'jwt-decode';
 import { useSystemStore } from './system'; // 引入 system store
 import tokenManager from '@/utils/tokenManager';
@@ -41,6 +41,14 @@ export const useUserStore = defineStore('user', {
   },
 
   actions: {
+    async loginByCode(credentials) {
+      const { accessToken } = await loginWithPhoneCode(credentials);
+      this.setTokens(accessToken);
+      const decoded = jwtDecode(accessToken);
+      this.userInfo = { id: decoded.id, username: decoded.username, role: decoded.role };
+      if (['ADMIN', 'MANAGER'].includes(decoded.role)) await useSystemStore().fetchTodayAppointmentCount();
+      tokenManager.restart();
+    },
     async login(credentials) {
       try {
         // refresh token 由后端通过 httpOnly cookie 下发，响应体只含 accessToken
@@ -52,7 +60,7 @@ export const useUserStore = defineStore('user', {
 
         // --- 核心修复：登录成功后，在这里获取预约数 ---
         const systemStore = useSystemStore();
-        await systemStore.fetchTodayAppointmentCount();
+        if (['ADMIN', 'MANAGER'].includes(decoded.role)) await systemStore.fetchTodayAppointmentCount();
 
         // 启动token自动刷新管理
         tokenManager.restart();

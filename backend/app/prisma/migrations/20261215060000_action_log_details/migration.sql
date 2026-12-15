@@ -1,0 +1,6 @@
+ALTER TABLE `ActionLog`
+  ADD COLUMN `targetType` VARCHAR(64) NULL,
+  ADD COLUMN `targetId` VARCHAR(191) NULL,
+  ADD COLUMN `beforeState` JSON NULL,
+  ADD COLUMN `afterState` JSON NULL,
+  ADD COLUMN `completedAt` DATETIME(3) NULL;

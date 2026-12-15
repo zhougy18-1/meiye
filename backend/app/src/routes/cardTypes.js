@@ -3,6 +3,8 @@
 import prisma from '../db/prisma.js';
 import { generateId } from '../utils/id.js';
 import { createCardTypeSchema, updateCardTypeSchema } from '../schemas/cardTypes.js';
+import { writeBusinessAudit } from '../services/auditBusiness.js';
+const state = ({name, initialPrice, discountRate, status}) => ({name, initialPrice, discountRate, status});
 
 export default async function (fastify, opts) {
   const adminOnlyAccess = { onRequest: [fastify.authenticate, fastify.hasRole('ADMIN')] };
@@ -15,9 +17,9 @@ export default async function (fastify, opts) {
     if (isNaN(initialPrice) || isNaN(discountRate)) {
         return reply.code(400).send({ message: '金额或折扣率格式不正确' });
     }
-    const newCardType = await prisma.cardType.create({
+    const newCardType = await prisma.$transaction(async tx => { const created = await tx.cardType.create({
       data: { id: generateId(), name, initialPrice, discountRate, status },
-    });
+    }); await writeBusinessAudit(tx, request.user, { action:'card-type-create', targetType:'cardType', targetId:created.id, after:state(created), method:'POST' }); return created; });
     return newCardType;
   });
   
@@ -44,10 +46,10 @@ export default async function (fastify, opts) {
     if (isNaN(initialPrice) || isNaN(discountRate)) {
         return reply.code(400).send({ message: '金额或折扣率格式不正确' });
     }
-    const updatedCardType = await prisma.cardType.update({
+    const updatedCardType = await prisma.$transaction(async tx => { await tx.$queryRaw`SELECT id FROM CardType WHERE id = ${id} FOR UPDATE`; const before = await tx.cardType.findUniqueOrThrow({where:{id}}); const updated = await tx.cardType.update({
       where: { id },
       data: { name, initialPrice, discountRate, status },
-    });
+    }); await writeBusinessAudit(tx, request.user, { action:'card-type-update', targetType:'cardType', targetId:id, before:state(before), after:state(updated), method:'PUT' }); return updated; });
     return updatedCardType;
   });
 
@@ -55,23 +57,24 @@ export default async function (fastify, opts) {
   fastify.delete('/:id', adminOnlyAccess, async (request, reply) => {
     const { id } = request.params;
     
-    const cardType = await prisma.cardType.findUnique({ where: { id } });
+    return prisma.$transaction(async tx => { await tx.$queryRaw`SELECT id FROM CardType WHERE id = ${id} FOR UPDATE`; const cardType = await tx.cardType.findUnique({ where: { id } });
     if (!cardType) {
-      return reply.code(404).send({ message: '卡类型不存在' });
+      throw Object.assign(new Error('卡类型不存在'), { statusCode: 404 });
     }
     if (cardType.status !== 'UNAVAILABLE') {
-      return reply.code(400).send({ message: '删除失败：必须先将卡类型下架。' });
+      throw Object.assign(new Error('删除失败：必须先将卡类型下架。'), { statusCode: 400 });
     }
 
-    const relatedCards = await prisma.card.count({
+    const relatedCards = await tx.card.count({
         where: { cardTypeId: id }
     });
     if (relatedCards > 0) {
-        return reply.code(400).send({ message: '删除失败：已有会员办理了该类型的卡，无法删除。' });
+        throw Object.assign(new Error('删除失败：已有会员办理了该类型的卡，无法删除。'), { statusCode: 400 });
     }
     
-    await prisma.cardType.delete({ where: { id } });
+    await tx.cardType.delete({ where: { id } });
+    await writeBusinessAudit(tx, request.user, { action:'card-type-delete', targetType:'cardType', targetId:id, before:state(cardType), after:{deleted:true}, method:'DELETE' });
     
-    return { message: '会员卡类型已删除' };
+    return { message: '会员卡类型已删除' }; });
   });
 }

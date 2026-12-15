@@ -176,7 +176,7 @@ const showBirthdayBadge = ref(false);
 const isPublicPage = computed(() => ['login', 'booking'].includes(route.name));
 
 const fetchAllReminders = () => {
-  systemStore.fetchTodayAppointmentCount();
+  if (['ADMIN', 'MANAGER'].includes(userStore.userRole)) systemStore.fetchTodayAppointmentCount();
   if (userStore.userRole === 'ADMIN') systemStore.fetchUpcomingBirthdayCount();
 };
 
@@ -203,12 +203,15 @@ watch(() => userStore.isLoggedIn, (isLoggedIn) => {
 });
 
 const menuItems = shallowRef([
-  { index: '/transactions', title: '收银', icon: Money },
-  { index: '/members', title: '会员', icon: User },
-  { index: '/appointments', title: '预约', icon: Calendar },
-  { index: '/packages', title: '套餐', icon: Tickets, roles: ['ADMIN'] },
+  { index: '/transactions', title: '收银', icon: Money, roles: ['ADMIN', 'MANAGER', 'CASHIER'] },
+  { index: '/members', title: '会员', icon: User, roles: ['ADMIN', 'MANAGER'] },
+  { index: '/appointments', title: '预约', icon: Calendar, roles: ['ADMIN', 'MANAGER', 'STYLIST'] },
+  { index: '/my-services', title: '服务记录', icon: Tickets, roles: ['STYLIST'] },
+  { index: '/password', title: '账号', icon: User, roles: ['STYLIST', 'CASHIER'] },
+  { index: '/packages', title: '套餐', icon: Tickets, roles: ['ADMIN', 'MANAGER', 'CASHIER'] },
   { index: '/sms-notifications', title: '短信', icon: ChatDotRound, roles: ['ADMIN'] },
-  { index: '/reports', title: '报表', icon: PieChart, roles: ['ADMIN'] },
+  { index: '/reports', title: '报表', icon: PieChart, roles: ['ADMIN', 'MANAGER'] },
+  { index: '/salaries', title: '工资', icon: Money, roles: ['ADMIN', 'MANAGER'] },
   { index: '/member-migrations', title: '迁移', icon: UploadFilled, roles: ['ADMIN'] },
   { index: '/settings', title: '设置', icon: Operation, roles: ['ADMIN'] },
 ]);

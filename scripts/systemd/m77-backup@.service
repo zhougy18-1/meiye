@@ -1,0 +1,8 @@
+[Unit]
+Description=M77 backup for store %i
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/m77/%i-backup.env
+ExecStart=/opt/m77/bin/backup-database.sh
+UMask=0077
