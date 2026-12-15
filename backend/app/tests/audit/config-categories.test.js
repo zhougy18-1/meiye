@@ -10,7 +10,7 @@ test('catalog, package, configuration and import audit faults roll back mutation
   const { default: db } = await import('../../src/db/prisma.js');
   const { createMemberMigrationService } = await import('../../src/services/memberMigration.js');
   const marker=randomUUID(), base='http://127.0.0.1:13451/api';
-  const call=(path,method='GET',body,token)=>fetch(base+path,{method,headers:{'content-type':'application/json',...(token?{authorization:`Bearer ${token}`}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  const call=(path,method='GET',body,token)=>fetch(base+path,{method,headers:{...(body?{'content-type':'application/json'}:{}),...(token?{authorization:`Bearer ${token}`}:{})},...(body?{body:JSON.stringify(body)}:{})});
   const inject=async(action,fn)=>{ await db.$executeRawUnsafe(`CREATE TRIGGER test_config_audit_fail BEFORE INSERT ON ActionLog FOR EACH ROW BEGIN IF NEW.path = 'business:${action}' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected audit failure'; END IF; END`); try { await fn(); } finally { await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS test_config_audit_fail'); } };
   let serviceId, typeId, planId, holdingId, memberId, batchId, originalConfig;
   const actor={id:`actor-${marker}`,username:'虚构管理员',role:'ADMIN'};

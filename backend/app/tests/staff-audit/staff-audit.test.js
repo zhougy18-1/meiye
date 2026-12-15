@@ -7,13 +7,17 @@ test('staff, account and authentication audit is fail-closed and excludes secret
   const u = new URL(process.env.DATABASE_URL || '');
   assert.equal(process.env.NODE_ENV,'test'); assert.equal(u.hostname,'127.0.0.1'); assert.equal(u.port,'13371'); assert.equal(u.pathname,'/m77_staff_audit_test');
   const { default: db } = await import('../../src/db/prisma.js');
-  const base='http://127.0.0.1:13452/api', suffix=randomUUID(), username=`staff-${suffix}`, pass='temporary-test-password-777', ownerPass='test-only-owner-password-234';
-  const call=(path,method='GET',data,token,cookie)=>fetch(base+path,{method,headers:{...(data?{'content-type':'application/json'}:{}),...(token?{authorization:`Bearer ${token}`}:{ }),...(cookie?{cookie}:{})},...(data?{body:JSON.stringify(data)}:{})});
+  const { default: bcrypt } = await import('bcryptjs');
+  const base='http://127.0.0.1:13452/api', suffix=randomUUID(), username=`staff-${suffix}`, pass='temporary-test-password-777', ownerUsername=process.env.ADMIN_USERNAME, managerUsername=process.env.MANAGER_USERNAME, ownerPass='test-only-owner-password-234';
+  let ip=1;
+  const call=(path,method='GET',data,token,cookie)=>fetch(base+path,{method,headers:{'x-forwarded-for':`10.91.0.${ip++}`,...(data?{'content-type':'application/json'}:{}),...(token?{authorization:`Bearer ${token}`}:{ }),...(cookie?{cookie}:{})},...(data?{body:JSON.stringify(data)}:{})});
   const fail = async path => db.$executeRawUnsafe(`CREATE TRIGGER staff_audit_inject BEFORE INSERT ON ActionLog FOR EACH ROW BEGIN IF NEW.path = '${path}' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'test audit failure'; END IF; END`);
   const clear = () => db.$executeRawUnsafe('DROP TRIGGER IF EXISTS staff_audit_inject');
   let staffId, userId;
   try {
-    const login=await call('/auth/login','POST',{username:'audit_owner',password:ownerPass}); assert.equal(login.status,200); const token=(await login.json()).accessToken;
+    await db.user.upsert({where:{username:ownerUsername},update:{password:await bcrypt.hash(ownerPass,10),role:'ADMIN',active:true},create:{username:ownerUsername,password:await bcrypt.hash(ownerPass,10),role:'ADMIN',active:true}});
+    await db.user.upsert({where:{username:managerUsername},update:{password:await bcrypt.hash('test-only-manager-password-234',10),role:'MANAGER',active:true},create:{username:managerUsername,password:await bcrypt.hash('test-only-manager-password-234',10),role:'MANAGER',active:true}});
+    const login=await call('/auth/login','POST',{username:ownerUsername,password:ownerPass}); assert.equal(login.status,200); const token=(await login.json()).accessToken;
     await fail('business:staff-create');
     assert.ok((await call('/staff','POST',{name:`虚构-${suffix}`,position:'美容师'},token)).status>=500);
     assert.equal(await db.staff.count({where:{name:`虚构-${suffix}`}}),0); await clear();
@@ -28,8 +32,8 @@ test('staff, account and authentication audit is fail-closed and excludes secret
       ['business:account-active',`/users/staff-accounts/${userId}`,{active:false}, async()=>assert.equal((await db.user.findUnique({where:{id:userId}})).active,true)],
       ['business:account-phone-binding','/users/phone-binding',{userId,phone:'13900000000',ownerPassword:ownerPass},async()=>assert.equal((await db.user.findUnique({where:{id:userId}})).phone,null)],
       ['business:account-password-reset',`/users/staff-accounts/${userId}/password`,{ownerPassword:ownerPass,newPassword:'other-test-password-777'},async()=>assert.equal((await call('/auth/login','POST',{username,password:pass})).status,200)],
-      ['business:account-manager-password','/users/manager/password',{ownerPassword:ownerPass,newPassword:'different-test-manager-password'},async()=>assert.equal((await call('/auth/login','POST',{username:'audit_manager',password:'test-only-manager-password-234'})).status,200)],
-      ['business:account-password-change','/users/password',{oldPassword:ownerPass,newPassword:'other-test-owner-password'},async()=>assert.equal((await call('/auth/login','POST',{username:'audit_owner',password:ownerPass})).status,200)],
+      ['business:account-manager-password','/users/manager/password',{ownerPassword:ownerPass,newPassword:'different-test-manager-password'},async()=>assert.equal((await call('/auth/login','POST',{username:managerUsername,password:'test-only-manager-password-234'})).status,200)],
+      ['business:account-password-change','/users/password',{oldPassword:ownerPass,newPassword:'other-test-owner-password'},async()=>assert.equal((await call('/auth/login','POST',{username:ownerUsername,password:ownerPass})).status,200)],
     ]) {
       await fail(path); assert.ok((await call(endpoint,'PATCH',body,token)).status>=500,path); await check(); await clear();
     }
@@ -40,8 +44,8 @@ test('staff, account and authentication audit is fail-closed and excludes secret
     await fail('business:staff-delete'); assert.ok((await call(`/staff/${staffId}`,'DELETE',null,token)).status>=500); assert.ok(await db.staff.findUnique({where:{id:staffId}})); await clear();
     assert.equal((await call(`/staff/${staffId}`,'DELETE',null,token)).status,200); staffId=null;
     const before=await db.refreshToken.count();
-    await fail('auth:login'); assert.ok((await call('/auth/login','POST',{username:'audit_owner',password:ownerPass})).status>=500); assert.equal(await db.refreshToken.count(),before); await clear();
-    assert.equal((await call('/auth/login','POST',{username:'audit_owner',password:'wrong-password'})).status,401);
+    await fail('auth:login'); assert.ok((await call('/auth/login','POST',{username:ownerUsername,password:ownerPass})).status>=500); assert.equal(await db.refreshToken.count(),before); await clear();
+    assert.equal((await call('/auth/login','POST',{username:ownerUsername,password:'wrong-password'})).status,401);
     const rows=await db.actionLog.findMany(); const serialized=JSON.stringify(rows);
     for (const secret of [pass,ownerPass,'wrong-password','13800000000','13900000000','other-test-password-777']) assert.ok(!serialized.includes(secret), 'audit must omit secrets');
     assert.ok(rows.some(x=>x.path==='/api/auth/login'&&x.statusCode===401));
@@ -54,7 +58,8 @@ test('mock phone login, refresh and logout roll back if audit fails', async () =
   const u=new URL(process.env.DATABASE_URL||''); assert.equal(process.env.NODE_ENV,'test'); assert.equal(u.hostname,'127.0.0.1'); assert.equal(u.port,'13371'); assert.equal(u.pathname,'/m77_staff_audit_test');
   const {default:db}=await import('../../src/db/prisma.js'), {default:bcrypt}=await import('bcryptjs');
   const suffix=randomUUID(), staffId=`s-${suffix}`, username=`u-${suffix}`, phone='13900000001', password='local-fixture-password-2026';
-  const call=(path,data,cookie)=>fetch(`http://127.0.0.1:13452/api/auth${path}`,{method:'POST',headers:{'content-type':'application/json',...(cookie?{cookie}:{})},body:JSON.stringify(data)});
+  let ip=101;
+  const call=(path,data,cookie)=>fetch(`http://127.0.0.1:13452/api/auth${path}`,{method:'POST',headers:{'content-type':'application/json','x-forwarded-for':`10.92.0.${ip++}`,...(cookie?{cookie}:{})},body:JSON.stringify(data)});
   const fail=async path=>db.$executeRawUnsafe(`CREATE TRIGGER staff_audit_inject BEFORE INSERT ON ActionLog FOR EACH ROW BEGIN IF NEW.path = '${path}' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'test audit failure'; END IF; END`);
   const clear=()=>db.$executeRawUnsafe('DROP TRIGGER IF EXISTS staff_audit_inject'); let user;
   try {
