@@ -8,6 +8,8 @@ umask 077
 : "${BACKUP_RECIPIENT_CERT:?Set BACKUP_RECIPIENT_CERT to the public recovery certificate}"
 : "${BACKUP_SIGN_CERT:?Set BACKUP_SIGN_CERT to the backup signer certificate}"
 : "${BACKUP_SIGN_KEY:?Set BACKUP_SIGN_KEY to the backup signing private key}"
+: "${BACKUP_RETENTION_DAYS:=30}"
+[[ "$BACKUP_RETENTION_DAYS" =~ ^[0-9]+$ ]] || { echo 'Invalid BACKUP_RETENTION_DAYS' >&2; exit 1; }
 [[ "$DATABASE_NAME" =~ ^[A-Za-z0-9_]+$ ]] || { echo 'Invalid database name' >&2; exit 1; }
 [[ -f "$MYSQL_DEFAULTS_FILE" ]] || { echo 'Missing MySQL client options file' >&2; exit 1; }
 [[ -f "$BACKUP_RECIPIENT_CERT" ]] || { echo 'Missing backup recipient certificate' >&2; exit 1; }
@@ -35,4 +37,5 @@ dump_database() {
 dump_database | gzip -c | openssl cms -encrypt -binary -aes-256-gcm -stream -outform DER "$BACKUP_RECIPIENT_CERT" | openssl cms -sign -binary -stream -nodetach -noattr -nocerts -signer "$BACKUP_SIGN_CERT" -inkey "$BACKUP_SIGN_KEY" -outform DER > "$tmp"
 openssl cms -cmsout -inform DER -in "$tmp" -noout
 mv "$tmp" "$destination"
+find "$BACKUP_DIR" -type f -name "${DATABASE_NAME}-*.sql.gz.p7m" -mtime "+$BACKUP_RETENTION_DAYS" -delete
 echo "$destination"

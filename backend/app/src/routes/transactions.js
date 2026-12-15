@@ -807,7 +807,7 @@ export default async function (fastify, opts) {
 
   // --- 撤销交易接口 ---
   fastify.post('/:transactionId/void', {
-    onRequest: [fastify.authenticate, fastify.hasRole(['ADMIN', 'MANAGER'])],
+    onRequest: [fastify.authenticate, fastify.hasRole('ADMIN')],
     schema: voidTransactionSchema
   }, async (request, reply) => {
     const { transactionId } = request.params;

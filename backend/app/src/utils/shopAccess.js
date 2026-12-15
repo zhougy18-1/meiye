@@ -16,6 +16,8 @@ export function managerMayAccess(method, url) {
       /^\/api\/staff$/,
       /^\/api\/card-types$/,
       /^\/api\/transactions(?:\/today)?$/,
+      /^\/api\/reports(?:\/.*)?$/,
+      /^\/api\/sms-notifications(?:\/.*)?$/,
       /^\/api\/packages\/(?:services|plans|holdings|service-records|summary)$/,
     ].some(pattern => pattern.test(path));
   }

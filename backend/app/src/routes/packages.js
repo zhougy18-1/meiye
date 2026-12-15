@@ -22,6 +22,9 @@ export default async function packagesRoutes(fastify, opts) {
   const manager = async (request, reply) => {
     if (!['ADMIN', 'MANAGER'].includes(request.user?.role)) return reply.code(403).send({ message: '仅店长或管理员可以执行此操作' });
   };
+  const ownerOnly = async (request, reply) => {
+    if (request.user?.role !== 'ADMIN') return reply.code(403).send({ message: '退款和作废仅限老板操作' });
+  };
   const handle = action => async (request, reply) => {
     try { return await action(request, reply); }
     catch (error) {
@@ -87,9 +90,9 @@ export default async function packagesRoutes(fastify, opts) {
     }));
   fastify.get('/summary', service.summary);
 
-  // --- P0 缺口补齐 EP-01 / EP-02：退款 / 作废（ADMIN/MANAGER，其余角色 403）---
+  // --- 退款 / 作废仅限老板；店长可继续管理套餐与查看台账 ---
   fastify.post('/holdings/:id/refund', {
-    preHandler: manager,
+    preHandler: ownerOnly,
     schema: { params, body: body({ requestKey, refundAmount: money, reason: reasonField, approvedBy: approverField }) },
   }, handle(request => service.closeout(request.params.id, {
     ...request.body,
@@ -99,7 +102,7 @@ export default async function packagesRoutes(fastify, opts) {
   }, request.user)));
 
   fastify.post('/holdings/:id/void', {
-    preHandler: manager,
+    preHandler: ownerOnly,
     schema: { params, body: body({ requestKey, reason: reasonField, approvedBy: approverField }) },
   }, handle(request => service.closeout(request.params.id, {
     ...request.body,
