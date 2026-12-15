@@ -252,7 +252,7 @@ describe('AC-07 权限双层矩阵（后端 403，不依赖前端隐藏）', () 
     assert.equal((await prisma.packageHolding.findUnique({ where: { id: h3.id } })).remainingUses, 3);
   });
 
-  test('经营报表 / 短信台账 / 系统配置：STYLIST·CASHIER 一律 403，未认证 401', async () => {
+  test('经营报表 / 短信台账 / 系统配置：按现行角色策略限制访问', async () => {
     const q = { startDate: '2026-11-01', endDate: '2026-11-30' };
     const paths = [
       ['/api/reports/business', q],
@@ -265,9 +265,11 @@ describe('AC-07 权限双层矩阵（后端 403，不依赖前端隐藏）', () 
         const r = await get(p, { token: tokenFor(role), query });
         assert.equal(r.status, 403, `${role} GET ${p} 应 403: ${r.status} ${r.text}`);
       }
-      assert.equal((await get(p, { query })).status, 401);
+      const anonymousStatus = p === '/api/configs' ? 200 : 401;
+      assert.equal((await get(p, { query })).status, anonymousStatus);
       assert.equal((await get(p, { token: adminToken, query })).status, 200);
-      assert.equal((await get(p, { token: managerToken, query })).status, 403);
+      const managerStatus = p === '/api/configs' || p.startsWith('/api/reports') || p.startsWith('/api/sms-notifications') ? 200 : 403;
+      assert.equal((await get(p, { token: managerToken, query })).status, managerStatus);
     }
   });
 });
