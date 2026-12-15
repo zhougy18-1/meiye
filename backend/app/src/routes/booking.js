@@ -189,7 +189,7 @@ export default async function (fastify, opts) {
       return created;
     }, { isolationLevel: 'ReadCommitted' });
     } catch (error) {
-      if (error.code === 'P2002' && await replay()) return reply;
+      if (error.code === 'P2002' && await replay()) return;
       if (error instanceof SchedulingError) return reply.code(error.statusCode).send({ error: error.message });
       throw error;
     }

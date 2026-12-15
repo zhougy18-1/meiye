@@ -140,7 +140,7 @@ export default async function (fastify, opts) {
       }
       return newAppointment;
       } catch (error) {
-        if (error.code === 'P2002' && await replay()) return reply;
+        if (error.code === 'P2002' && await replay()) return;
         if (error instanceof BedConflictError) return reply.code(error.statusCode).send({ message: error.message });
         if (error instanceof SchedulingError) return reply.code(error.statusCode).send({ message: error.message });
         throw error;

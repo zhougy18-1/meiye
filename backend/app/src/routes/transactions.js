@@ -573,7 +573,7 @@ export default async function (fastify, opts) {
 
       return finalResult;
     } catch (error) {
-      if (error.code === 'P2002' && await replayCheckout(request, reply)) return reply;
+      if (error.code === 'P2002' && await replayCheckout(request, reply)) return;
       throw error;
     }
 
