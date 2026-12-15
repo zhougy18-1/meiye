@@ -150,6 +150,10 @@ export function createScope(fileTag) {
  * PackageRefundAudit.holding / PackageHolding.member+plan 均为 onDelete: Restrict。
  */
 export async function cleanupByPrefix(prefix) {
+  const qaServiceRows = await prisma.service.findMany({
+    where: { id: { startsWith: prefix } }, select: { id: true },
+  });
+  const qaServiceIds = qaServiceRows.map(row => row.id);
   const members = await prisma.member.findMany({
     where: { id: { startsWith: prefix } }, select: { id: true },
   });
@@ -160,10 +164,15 @@ export async function cleanupByPrefix(prefix) {
   });
   const holdingIds = holdings.map(r => r.id);
 
+  const serviceTxRows = qaServiceIds.length
+    ? await prisma.transactionItem.findMany({ where: { serviceId: { in: qaServiceIds } }, select: { transactionId: true } })
+    : [];
+  const serviceTxIds = serviceTxRows.map(row => row.transactionId);
   const txs = await prisma.transaction.findMany({
     where: { OR: [
       { customerName: { startsWith: prefix } },
       { memberId: { in: memberIds } },
+      ...(serviceTxIds.length ? [{ id: { in: serviceTxIds } }] : []),
     ] },
     select: { id: true },
   });
@@ -174,6 +183,7 @@ export async function cleanupByPrefix(prefix) {
       { customerName: { startsWith: prefix } },
       { customerPhone: { startsWith: prefix } },
       { memberId: { in: memberIds } },
+      ...(qaServiceIds.length ? [{ services: { some: { id: { in: qaServiceIds } } } }] : []),
     ] },
     select: { id: true },
   });
