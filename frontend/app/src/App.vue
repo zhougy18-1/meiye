@@ -210,7 +210,8 @@ const menuItems = shallowRef([
   { index: '/password', title: '账号', icon: User, roles: ['STYLIST', 'CASHIER'] },
   { index: '/packages', title: '套餐', icon: Tickets, roles: ['ADMIN', 'MANAGER', 'CASHIER'] },
   { index: '/sms-notifications', title: '短信', icon: ChatDotRound, roles: ['ADMIN'] },
-  { index: '/reports', title: '报表', icon: PieChart, roles: ['ADMIN'] },
+  { index: '/reports', title: '报表', icon: PieChart, roles: ['ADMIN', 'MANAGER'] },
+  { index: '/salaries', title: '工资', icon: Money, roles: ['ADMIN', 'MANAGER'] },
   { index: '/member-migrations', title: '迁移', icon: UploadFilled, roles: ['ADMIN'] },
   { index: '/settings', title: '设置', icon: Operation, roles: ['ADMIN'] },
 ]);

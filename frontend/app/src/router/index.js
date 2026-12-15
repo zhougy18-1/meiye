@@ -56,7 +56,13 @@ const routes = [
     path: '/reports',
     name: 'reports',
     component: () => import('../views/ReportView.vue'),
-    meta: { roles: ['ADMIN'] }
+    meta: { roles: ['ADMIN', 'MANAGER'] }
+  },
+  {
+    path: '/salaries',
+    name: 'salaries',
+    component: () => import('../views/SalaryView.vue'),
+    meta: { roles: ['ADMIN', 'MANAGER'] }
   },
   {
     path: '/member-migrations',

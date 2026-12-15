@@ -29,6 +29,7 @@ import bookingRoutes from './routes/booking.js';
 import packagesRoutes from './routes/packages.js';
 import smsNotificationRoutes from './routes/smsNotifications.js';
 import memberMigrationRoutes from './routes/memberMigrations.js';
+import salaryRoutes from './routes/salaries.js';
 import wechatMockRoutes from './routes/wechatMock.js';
 import { drainMockOutbox } from './services/wechatMockOutbox.js';
 import tokenCleaner from './utils/tokenCleaner.js';
@@ -334,6 +335,7 @@ fastify.register(packagesRoutes, { prefix: '/api/packages' });
 // 短信发送台账和失败重试，仅店长/管理员可查看。
 fastify.register(smsNotificationRoutes, { prefix: '/api/sms-notifications' });
 fastify.register(memberMigrationRoutes, { prefix: '/api/member-migrations' });
+fastify.register(salaryRoutes, { prefix: '/api/salaries' });
 
 // 启动服务
 const start = async () => {
