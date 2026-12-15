@@ -223,24 +223,38 @@ model TransactionItem {
 }
 
 model Staff {
-  id                String        @id
+  id                String             @id
   name              String
   position          String
-  shift             String?       @db.VarChar(100)
-  canPerformService Boolean       @default(false)
-  phone             String?       @unique
-  hireDate          DateTime      @default(now())
-  status            StaffStatus   @default(ACTIVE)
-  countsCommission  Boolean       @default(true)
-  sortOrder         Int           @default(99)
+  shift             String?            @db.VarChar(100)
+  canPerformService Boolean            @default(false)
+  phone             String?            @unique
+  hireDate          DateTime           @default(now())
+  status            StaffStatus        @default(ACTIVE)
+  countsCommission  Boolean            @default(true)
+  sortOrder         Int                @default(99)
   appointments      Appointment[]
   transactions      Transaction[]
   user              User?
+  salaryAttendances SalaryAttendance[]
 
   @@index([status])
   @@index([hireDate])
   @@index([countsCommission])
   @@index([sortOrder])
+}
+
+model SalaryAttendance {
+  id             String   @id @default(cuid())
+  staffId        String
+  month          String   @db.VarChar(7)
+  fullAttendance Boolean  @default(false)
+  updatedBy      String
+  updatedAt      DateTime @updatedAt
+  staff          Staff    @relation(fields: [staffId], references: [id], onDelete: Cascade)
+
+  @@unique([staffId, month])
+  @@index([month])
 }
 
 model Appointment {
@@ -343,6 +357,7 @@ model SystemConfig {
   voidEnabledAt         DateTime?
   bookingCode           String?   @db.VarChar(32)
   bookingCodeUpdatedAt  DateTime?
+  fullAttendanceBonus   Decimal   @default(0.00) @db.Decimal(10, 2)
 }
 
 model VoidLog {
