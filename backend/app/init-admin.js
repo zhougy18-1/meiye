@@ -26,7 +26,37 @@ function buildShopAccounts() {
 async function main() {
   const accounts = buildShopAccounts();
   for (const account of accounts) {
-    const existingUser = await prisma.user.findUnique({ where: { username: account.username } });
+    let existingUser = await prisma.user.findUnique({ where: { username: account.username } });
+    // 账号名变更时复用原有的单店老板/店长账号，保留密码、会话版本和审计关联，避免创建第二套管理账号。
+    if (!existingUser) {
+      const roleCandidates = await prisma.user.findMany({
+        where: { role: account.role, staffId: null },
+        orderBy: { createdAt: 'asc' },
+        take: 2,
+      });
+      if (roleCandidates.length === 1) {
+        existingUser = await prisma.user.update({
+          where: { id: roleCandidates[0].id },
+          data: { username: account.username },
+        });
+        await prisma.actionLog.create({
+          data: {
+            actorId: existingUser.id,
+            actorName: 'system-account-migration',
+            actorRole: account.role,
+            method: 'PATCH',
+            path: 'system:shop-account-rename',
+            statusCode: 200,
+            targetType: 'user',
+            targetId: existingUser.id,
+            beforeState: { role: account.role, usernameChanged: true },
+            afterState: { role: account.role, username: account.username },
+            completedAt: new Date(),
+          },
+        });
+        process.stdout.write(`${account.label}账号已改名：${account.username}\n`);
+      }
+    }
     if (existingUser) {
       if (existingUser.role !== account.role) throw new Error(`${account.label}账号角色不匹配`);
       process.stdout.write(`${account.label}账号已存在，跳过创建。\n`);

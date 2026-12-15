@@ -50,6 +50,7 @@ export const purgeMember = (id) => {
     method: 'delete',
   });
 };
+export const restoreMember = (id) => request({ url: `/members/${id}/restore`, method: 'post' });
 
 
 // --- 新增：根据ID获取单个会员 ---

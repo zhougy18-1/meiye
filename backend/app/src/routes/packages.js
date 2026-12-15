@@ -111,6 +111,24 @@ export default async function packagesRoutes(fastify, opts) {
     action: 'VOID',
   }, request.user)));
 
+  // 已作废/已退款的次卡仅老板可删除；有扣次或审计引用时保留台账，避免破坏财务链。
+  fastify.delete('/holdings/:id', { preHandler: ownerOnly, schema: { params } }, handle(async request => {
+    return db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM PackageHolding WHERE id = ${request.params.id} FOR UPDATE`;
+      const holding = await tx.packageHolding.findUnique({ where: { id: request.params.id } });
+      if (!holding) throw new PackageError('次卡不存在', 404);
+      if (!P0_GAP_POLICIES.CLOSED_STATUSES.includes(holding.status)) throw new PackageError('仅已退款或已作废的次卡可以删除', 400);
+      const [usageCount, auditCount] = await Promise.all([
+        tx.packageUsage.count({ where: { holdingId: holding.id } }),
+        tx.packageRefundAudit.count({ where: { holdingId: holding.id } }),
+      ]);
+      if (usageCount || auditCount) throw new PackageError('该次卡已有扣次或审计记录，不能删除；请保留台账', 409);
+      await tx.packageHolding.delete({ where: { id: holding.id } });
+      await writeBusinessAudit(tx, request.user, { action:'package-holding-delete', targetType:'packageHolding', targetId:holding.id, before:{status:holding.status,memberId:holding.memberId,planName:holding.planName,paidAmount:holding.paidAmount}, after:{deleted:true} });
+      return { message: '已作废次卡已删除' };
+    });
+  }));
+
   // --- P0 缺口补齐 EP-03：审计记录（只读留痕，四级可读，仅模块级 authenticate）---
   fastify.get('/holdings/:id/audits', { schema: { params } }, handle(request => service.listAudits(request.params.id)));
 }

@@ -59,8 +59,10 @@ test('member, card and pending operations roll back on audit failure and record 
     log=await db.actionLog.findFirst({where:{path:'business:member-deactivate',targetId:memberId}}); assert.equal(log.beforeState.status,'ACTIVE'); assert.equal(log.afterState.status,'DELETED');
     await failure('business:member-purge',()=>api(`/members/${memberId}/purge`,'DELETE',null,token));
     assert.ok(await db.member.findUnique({where:{id:memberId}}));
-    result=await api(`/members/${memberId}/purge`,'DELETE',null,token); assert.equal(result.status,200); assert.equal(await db.member.findUnique({where:{id:memberId}}),null);
-    log=await db.actionLog.findFirst({where:{path:'business:member-purge',targetId:memberId}}); assert.equal(log.afterState.deleted,true);
+    result=await api(`/members/${memberId}/purge`,'DELETE',null,token); assert.equal(result.status,200);
+    const purged=await db.member.findUnique({where:{id:memberId}});
+    assert.equal(purged.status,'DELETED'); assert.equal(purged.phone,null); assert.match(purged.name,/^已删除会员-/);
+    log=await db.actionLog.findFirst({where:{path:'business:member-purge',targetId:memberId}}); assert.equal(log.afterState.anonymized,true); assert.equal(log.afterState.historicalRecordsPreserved,true);
   } finally {
     await drop();
     if (memberId) {

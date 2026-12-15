@@ -4,7 +4,7 @@
       <div><h2>预约日历</h2><p>按美容师查看当天安排</p></div>
       <el-button v-if="canEdit" type="primary" @click="openCreate()">新增预约</el-button>
     </header>
-    <nav class="week-strip" aria-label="选择预约日期">
+    <nav ref="weekStripRef" class="week-strip" aria-label="选择预约日期">
       <button class="week-nav" aria-label="上一周" @click="moveWeek(-7)">‹</button>
       <button v-for="day in weekDays" :key="day.key" :class="['day-button', { selected: day.key === selectedDate, today: day.key === today }]" @click="selectDate(day.key)">
         <span>{{ day.weekday }}</span><strong>{{ day.day }}</strong><small>{{ day.key === today ? '今天' : day.month }}</small>
@@ -81,7 +81,7 @@ import AppointmentForm from '@/components/AppointmentForm.vue';
 import { CUSTOMER_TYPE_LABELS, SOURCE_CHANNEL_LABELS, UNLABELLED_TEXT } from '@/constants/p0Gap.js';
 const store = useUserStore(), router = useRouter(), transactions = useTransactionStore();
 const canEdit = computed(() => store.userRole !== 'STYLIST');
-const formComponent = ref(null), loading = ref(false), redeeming = ref(false);
+const formComponent = ref(null), weekStripRef = ref(null), loading = ref(false), redeeming = ref(false);
 const selected = ref(null), appointments = ref([]), people = ref([]), statusFilter = ref('');
 const detailHoldings = ref([]), chosenHolding = ref(null);
 const matchingHoldings = computed(() => detailHoldings.value.filter(item => item.status === 'ACTIVE' && item.remainingUses > 0 && selected.value?.services.some(service => service.id === item.plan?.service?.id)));
@@ -91,7 +91,9 @@ const shopDateParts = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',
 const part = name => shopDateParts.find(item => item.type === name).value;
 const today = `${part('year')}-${part('month')}-${part('day')}`, selectedDate = ref(today);
 const addDays = (key, n) => { const d = new Date(`${key}T12:00:00Z`); d.setUTCDate(d.getUTCDate()+n); return d.toISOString().slice(0,10); };
-const weekDays = computed(() => { const day = new Date(`${selectedDate.value}T12:00:00Z`).getUTCDay(); const monday = addDays(selectedDate.value, -(day || 7) + 1); return Array.from({length:7}, (_, i) => { const key = addDays(monday,i), date = new Date(`${key}T12:00:00Z`); return { key, weekday: ['日','一','二','三','四','五','六'][date.getUTCDay()], day: date.getUTCDate(), month: `${date.getUTCMonth()+1}月` }; }); });
+const stripWidth = ref(0);
+const visibleDayCount = computed(() => Math.max(7, Math.min(14, Math.floor(Math.max(stripWidth.value - 86, 0) / 72) || 7)));
+const weekDays = computed(() => { const day = new Date(`${selectedDate.value}T12:00:00Z`).getUTCDay(); const monday = addDays(selectedDate.value, -(day || 7) + 1); return Array.from({length:visibleDayCount.value}, (_, i) => { const key = addDays(monday,i), date = new Date(`${key}T12:00:00Z`); return { key, weekday: ['日','一','二','三','四','五','六'][date.getUTCDay()], day: date.getUTCDate(), month: `${date.getUTCMonth()+1}月` }; }); });
 const hours = Array.from({length:16},(_, i)=>i+8);
 const statusOptions = [{code:'PENDING',label:'待确认',color:'amber'},{code:'CONFIRMED',label:'生效中',color:'blue'},{code:'ARRIVED',label:'已到店',color:'cyan'},{code:'IN_SERVICE',label:'服务中',color:'purple'},{code:'COMPLETED',label:'已完成',color:'green'},{code:'BILLED',label:'已开单',color:'gray'},{code:'EXPIRED',label:'已失效',color:'red'}];
 const normalized = status => ['CANCELLED','NO_SHOW'].includes(status) ? 'EXPIRED' : status;
@@ -101,7 +103,7 @@ const columns = computed(() => {
   for (const item of appointments.value) {
     if (item.staff && !visible.some(person => person.id === item.staff.id)) visible.push({ ...item.staff, position: '历史员工' });
   }
-  return canEdit.value ? [{ id:'unassigned', name:'未指定美容师' }, ...visible] : visible;
+  return canEdit.value ? [...visible, { id:'unassigned', name:'未指定美容师' }] : visible;
 });
 const itemsFor = id => appointments.value.filter(item => (item.assignedStaffId || 'unassigned') === id && (!statusFilter.value || normalized(item.status) === statusFilter.value));
 const labelFor = status => statusOptions.find(item => item.code === normalized(status))?.label || status;
@@ -132,7 +134,7 @@ async function redeemAppointment() {
   finally { redeeming.value=false; }
 }
 function goToCheckout(item) { transactions.setAppointmentToCheckout({appointmentId:item.id,memberId:item.member?.id,customerName:item.customerName,customerPhone:item.customerPhone,serviceIds:item.services.map(s=>s.id),assignedStaffId:item.assignedStaffId}); selected.value=null; router.push('/transactions'); }
-onMounted(async()=>{ await Promise.all([loadStaff(),load()]); });
+onMounted(async()=>{ await Promise.all([loadStaff(),load()]); const updateWidth = () => { stripWidth.value = weekStripRef.value?.clientWidth || 0; }; updateWidth(); const observer = new ResizeObserver(updateWidth); if (weekStripRef.value) observer.observe(weekStripRef.value); });
 </script>
 <style scoped>
 .appointment-page{display:grid;gap:12px;padding-bottom:70px}.calendar-heading{display:flex;justify-content:space-between;align-items:center;gap:16px}.calendar-heading h2{margin:0;font-size:23px}.calendar-heading p,.calendar-hint{margin:5px 0 0;color:#737b7e;font-size:13px}.week-strip{display:flex;gap:6px;align-items:center;overflow-x:auto;padding:5px 0}.week-strip button,.status-strip button{font:inherit;border:0;cursor:pointer;background:#fff;color:#394648}.day-button{min-width:62px;padding:7px;border-radius:9px;display:grid;gap:2px;justify-items:center}.day-button span,.day-button small{font-size:12px}.day-button strong{font-size:18px}.day-button.selected{background:#254b4d;color:#fff}.day-button.today:not(.selected){box-shadow:inset 0 0 0 1px #c6a878}.week-nav,.today-button{padding:8px;white-space:nowrap}.week-nav{font-size:24px!important}.status-strip{display:flex;align-items:center;min-width:0;position:relative}.status-options{display:flex;gap:6px;align-items:center;overflow-x:auto;min-width:0;padding:5px 0;scrollbar-width:thin;-webkit-overflow-scrolling:touch}.status-strip button{padding:8px 10px;border-radius:20px;white-space:nowrap;font-size:13px;flex:none}.status-strip button.active{background:#e1efeb;color:#174d49}.status-strip strong{margin-left:3px}.status-scroll-hint{display:none}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px}.calendar-scroll{overflow:auto;max-height:calc(100vh - 255px);border:1px solid #dce4e1;border-radius:10px;background:white}.calendar-grid{--hour-height:58px;display:grid;grid-template-columns:64px repeat(var(--columns),minmax(155px,1fr));min-width:max-content}.time-heading,.staff-heading{position:sticky;top:0;z-index:4;background:#f3f7f5;border-bottom:1px solid #dce4e1;padding:7px 10px}.time-heading{left:0;z-index:6}.staff-heading{display:grid;gap:2px;border-left:1px solid #dce4e1}.staff-heading span{font-size:12px;color:#6a7974}.time-axis{position:sticky;left:0;z-index:3;background:#fff}.hour-label{height:var(--hour-height);box-sizing:border-box;border-bottom:1px solid #edf1ef;padding:3px;color:#728079;font-size:11px}.staff-column{position:relative;border-left:1px solid #e4ebe8}.hour-line{height:var(--hour-height);box-sizing:border-box;border-bottom:1px solid #edf1ef}.booking-card{position:absolute;top:calc(var(--card-start-minutes) * var(--hour-height) / 60);height:calc(var(--card-duration-minutes) * var(--hour-height) / 60 - 3px);min-height:42px;left:4px;right:4px;text-align:left;border:0;border-left:3px solid currentColor;border-radius:6px;padding:3px 6px;display:flex;flex-direction:column;gap:0;overflow:hidden;cursor:pointer;font-size:10px;line-height:1.15}.booking-card strong{font-size:12px}.booking-card span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.booking-card em{font-style:normal;font-size:9px}.amber{background:#fff1d3;color:#8a5a0c}.blue{background:#e1edfd;color:#315f9b}.cyan{background:#def3f0;color:#25746d}.purple{background:#eee6fb;color:#70519a}.green{background:#e4f3e7;color:#3d7750}.gray{background:#e9eeec;color:#5b6864}.red{background:#fbe8e5;color:#a44e43}.details{display:grid;gap:10px}.details strong{font-size:20px}.detail-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}.detail-actions :deep(.el-button+.el-button){margin-left:0}.floating-add{display:none}.loading-note{color:#697b74}.calendar-hint{margin-top:0}@media(max-width:767px){.calendar-heading>button{display:none}.calendar-grid{--hour-height:160px;grid-template-columns:48px repeat(var(--columns),155px)}.time-heading{padding:8px 4px}.hour-label{font-size:11px}.day-button{min-width:43px}.week-strip{gap:1px}.today-button{font-size:12px!important}.status-strip{padding-right:0}.status-options{padding-right:34px}.status-scroll-hint{display:block;position:absolute;right:0;top:50%;transform:translateY(-50%);padding:7px 0 7px 12px;background:linear-gradient(90deg,transparent,#f7faf8 25%);color:#667773;font-size:11px;white-space:nowrap;pointer-events:none}.floating-add{display:block;position:sticky;z-index:10;justify-self:end;right:16px;bottom:12px;margin:-58px 16px 8px 0;width:56px;height:56px;border-radius:50%;border:0;background:#254b4d;color:white;font-size:32px;box-shadow:0 4px 14px #183b3b55}.calendar-scroll{max-height:66vh}}

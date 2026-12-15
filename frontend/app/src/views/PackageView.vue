@@ -137,6 +137,7 @@
             @click="openCloseout(scope.row, 'VOID')"
           >作废</el-button>
           <el-button v-if="userStore.userRole === 'ADMIN'" size="small" link type="info" @click="openAudits(scope.row)">审计</el-button>
+          <el-button v-if="userStore.userRole === 'ADMIN' && isClosed(scope.row)" size="small" link type="danger" @click="removeHolding(scope.row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -153,6 +154,7 @@
           <el-button v-if="canManage && canCloseout(row)" @click="openCloseout(row, 'REFUND')">退款</el-button>
           <el-button v-if="canManage && canCloseout(row)" @click="openCloseout(row, 'VOID')">作废</el-button>
           <el-button v-if="canManage" @click="openAudits(row)">审计</el-button>
+          <el-button v-if="userStore.userRole === 'ADMIN' && isClosed(row)" type="danger" link @click="removeHolding(row)">删除</el-button>
         </div>
       </article>
     </div>
@@ -314,7 +316,7 @@ import { getStaffList } from '@/api/staff.js';
 import {
   createPackagePlan, getPackageHoldings, getPackagePlans, getPackageServices,
   getPackageSummary, purchasePackage, redeemPackage, reversePackageUsage, setPackageStatus,
-  refundPackage, voidPackage, getPackageAudits, getServiceRecords,
+  refundPackage, voidPackage, getPackageAudits, getServiceRecords, deletePackageHolding,
 } from '@/api/package.js';
 
 const userStore = useUserStore();
@@ -514,6 +516,13 @@ async function saveCloseout() {
 function openAudits(row) {
   auditTarget.value = row;
   auditDialog.value = true;
+}
+
+async function removeHolding(row) {
+  await ElMessageBox.confirm('仅删除已退款/作废且没有扣次引用的次卡，历史审计会保留。继续吗？', '老板确认删除');
+  await deletePackageHolding(row.id);
+  ElMessage.success('次卡已删除');
+  await loadAll();
 }
 
 const expired = row => Boolean(row.expiresAt && new Date(row.expiresAt) <= new Date());

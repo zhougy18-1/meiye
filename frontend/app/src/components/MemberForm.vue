@@ -65,6 +65,9 @@
             </template>
           </el-popconfirm>
 
+          <el-popconfirm v-if="isEditMode && formData.status === 'DELETED' && userStore.userRole === 'ADMIN'" title="恢复后会员可重新使用；已清除的个人信息不会恢复，确定吗？" confirm-button-text="确认恢复" @confirm="handleRestore">
+            <template #reference><el-button type="success" link :loading="isDeleteLoading">恢复会员</el-button></template>
+          </el-popconfirm>
           <!-- 仅当会员已注销且当前用户是ADMIN时，才显示“彻底删除”按钮 -->
           <el-popconfirm
             v-if="isEditMode && formData.status === 'DELETED' && userStore.userRole === 'ADMIN'"
@@ -91,7 +94,7 @@
 
 <script setup>
 import { ref, reactive, computed } from 'vue';
-import { addMember, updateMember, deleteMember, purgeMember } from '@/api/member.js';
+import { addMember, updateMember, deleteMember, purgeMember, restoreMember } from '@/api/member.js';
 import { useUserStore } from '@/stores/user.js';
 import { ElMessage } from 'element-plus';
 
@@ -214,6 +217,13 @@ const handlePurge = async () => {
   } finally {
     isDeleteLoading.value = false;
   }
+};
+
+const handleRestore = async () => {
+  if (!isEditMode.value) return;
+  isDeleteLoading.value = true;
+  try { await restoreMember(formData.id); ElMessage.success('会员已恢复'); isDialogVisible.value = false; emit('success'); }
+  finally { isDeleteLoading.value = false; }
 };
 
 defineExpose({ open });

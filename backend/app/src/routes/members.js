@@ -317,14 +317,11 @@ export default async function (fastify, opts) {
       return reply.code(400).send({ message: '彻底删除失败：必须先将该会员注销。' });
     }
 
-    // Prisma 会自动处理级联删除（如果 schema 中设置了 onDelete: Cascade）
-    // 或者需要手动处理关联，以防止外键约束失败。
-    // 为了数据完整性，我们选择解除关联，而不是删除历史记录。
     await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM Member WHERE id = ${id} FOR UPDATE`;
       const lockedMember = await tx.member.findUnique({ where: { id } });
       if (!lockedMember || lockedMember.status !== 'DELETED') throw httpError(409, '会员状态已变化，请刷新后重试');
-      // 1. 保存会员姓名到交易记录，然后解除关联
+      // 1. 保存会员姓名到交易/预约快照，然后解除可选关联
       await tx.transaction.updateMany({
         where: { memberId: id },
         data: { 
@@ -340,18 +337,35 @@ export default async function (fastify, opts) {
           customerName: member.name  // 保存会员姓名到现有字段
         }
       });
-      // 3. 删除所有卡片
-      await tx.card.deleteMany({
-        where: { memberId: id }
-      });
-      // 4. 最后，物理删除会员
-      await tx.member.delete({
-        where: { id: id }
-      });
-      await memberAudit(tx, request, 'member-purge', 'member', id, memberState(lockedMember), { deleted: true });
+      // 套餐持有记录、短信台账和审计有 Restrict 引用，不能硬删会员。清除个人识别信息，冻结卡片，保留财务链。
+      await tx.card.updateMany({ where: { memberId: id }, data: { status: 'FROZEN' } });
+      await tx.wechatMockBinding.deleteMany({ where: { memberId: id } });
+      await tx.wechatMockGrant.deleteMany({ where: { memberId: id } });
+      await tx.wechatMockTicket.deleteMany({ where: { memberId: id } });
+      const anonymized = await tx.member.update({ where: { id }, data: {
+        name: `已删除会员-${id.slice(-8)}`, phone: null, gender: 'UNKNOWN', birthday: null,
+        notes: null, externalId: null, classification: null, openingBalanceNotes: null,
+        smsNotificationEnabled: false, status: 'DELETED',
+      } });
+      await memberAudit(tx, request, 'member-purge', 'member', id, memberState(lockedMember), { ...memberState(anonymized), anonymized: true, historicalRecordsPreserved: true });
     });
 
-    return { message: '会员数据已彻底清除。' };
+    return { message: '会员个人信息已清除，历史收银/扣次/预约记录已保留。' };
+  });
+
+  // 仅老板可恢复已注销会员；恢复只改变账户状态，不恢复已清除的个人信息。
+  fastify.post('/:id/restore', { onRequest: [fastify.authenticate, fastify.hasRole('ADMIN')], schema: { params: idParam } }, async (request, reply) => {
+    const restored = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM Member WHERE id = ${request.params.id} FOR UPDATE`;
+      const before = await tx.member.findUnique({ where: { id: request.params.id } });
+      if (!before) return null;
+      if (before.status !== 'DELETED') throw httpError(400, '仅已注销会员可以恢复');
+      const after = await tx.member.update({ where: { id: before.id }, data: { status: 'ACTIVE' } });
+      await memberAudit(tx, request, 'member-restore', 'member', before.id, memberState(before), memberState(after));
+      return after;
+    });
+    if (!restored) return reply.code(404).send({ message: '会员不存在' });
+    return { message: '会员已恢复', member: restored };
   });
 
 

@@ -3,7 +3,7 @@
     <p>店长登录账号：{{ username || '读取中…' }}</p>
     <el-alert title="重设密码后，店长已登录的设备需要重新登录。" type="info" :closable="false" />
     <el-form ref="formRef" :model="form" :rules="rules" label-width="110px" class="password-form">
-      <el-form-item label="老板当前密码" prop="ownerPassword">
+      <el-form-item label="老板当前密码" prop="ownerPassword" class="owner-password-item">
         <el-input v-model="form.ownerPassword" type="password" show-password autocomplete="current-password" />
       </el-form-item>
       <el-form-item label="店长新密码" prop="newPassword">
@@ -65,4 +65,5 @@ async function submit() {
 <style scoped>
 .manager-account { max-width: 560px; padding-top: 12px; }
 .password-form { margin-top: 22px; }
+.owner-password-item :deep(.el-form-item__label) { white-space: nowrap; width: 120px !important; }
 </style>

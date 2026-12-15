@@ -5,7 +5,7 @@ import bcrypt from 'bcryptjs';
 import svgCaptcha from 'svg-captcha';
 import { randomBytes, createHash, createHmac, randomInt, timingSafeEqual } from 'crypto';
 import { loginSchema, refreshSchema, logoutSchema } from '../schemas/auth.js';
-import { credentialVersion, isConfiguredShopAccount } from '../utils/shopIdentity.js';
+import { credentialVersion, isConfiguredShopAccount, ownerUsername } from '../utils/shopIdentity.js';
 import { recordAuthChange } from '../services/staffAccountAudit.js';
 
 // 高熵 refresh token 用 SHA256 hash 存储；数据库不保留可被直接复用的明文。
@@ -90,7 +90,7 @@ export default async function (fastify, opts) {
       return reply.code(401).send({ message: '用户名或密码错误' });
     }
     if (user.role === 'MANAGER') {
-      const owner = await prisma.user.findUnique({ where: { username: process.env.ADMIN_USERNAME } });
+      const owner = await prisma.user.findUnique({ where: { username: ownerUsername() } });
       if (owner && await bcrypt.compare(password, owner.password)) {
         return reply.code(403).send({ message: '请由老板为店长设置独立密码' });
       }

@@ -72,20 +72,20 @@ export default async function (fastify, opts) {
       throw Object.assign(new Error('删除失败：必须先将服务项目下架。'), { statusCode: 400 });
     }
 
-    // 检查是否有关联的交易记录，如果有则阻止删除
-    const relatedTransactions = await tx.transactionItem.count({
-        where: { serviceId: id }
-    });
-    if (relatedTransactions > 0) {
-        throw Object.assign(new Error('删除失败：该服务项目已产生消费记录，无法删除。'), { statusCode: 400 });
+    // 有历史引用时不能物理删除：保留收银、预约、工资和审计链，只做下架归档。
+    const [relatedTransactions, relatedAppointments, relatedPlans] = await Promise.all([
+      tx.transactionItem.count({ where: { serviceId: id } }),
+      tx.appointment.count({ where: { services: { some: { id } } } }),
+      tx.packagePlan.count({ where: { serviceId: id } }),
+    ]);
+    if (relatedTransactions || relatedAppointments || relatedPlans) {
+      const archived = await tx.service.update({ where: { id }, data: { status: 'UNAVAILABLE' } });
+      await writeBusinessAudit(tx, request.user, { action:'service-archive', targetType:'service', targetId:id, before:state(service), after:state(archived), method:'DELETE' });
+      return { message: '该服务已有历史引用，已安全下架归档，历史记录保持不变。', archived: true };
     }
-
-    // 在此处，您还可以检查是否有关联的预约记录，并决定如何处理
-    // ...
-
     await tx.service.delete({ where: { id } });
     await writeBusinessAudit(tx, request.user, { action:'service-delete', targetType:'service', targetId:id, before:state(service), after:{deleted:true}, method:'DELETE' });
-    
-    return { message: '服务项目已删除' }; });
+    return { message: '服务项目已删除', deleted: true };
+    });
   });
 }
