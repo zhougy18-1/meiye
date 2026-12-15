@@ -12,15 +12,18 @@ import {
 
 const scope = createScope('p08');
 const adminToken = tokenFor('ADMIN');
-const DATE = '2026-12-15';
+const testDay = new Date(Date.now() + 24 * 3600000).toISOString().slice(0, 10);
+const DATE = testDay;
 // 容量测试使用独立日期，避免被其它用例在同一时段创建的预约干扰
-const CAP_DATE = '2026-12-20';
-const CAP_T1 = '2026-12-20T10:00:00+08:00';
-const T1 = '2026-12-15T10:00:00+08:00'; // slot 10:00
-const T2 = '2026-12-15T10:30:00+08:00'; // slot 10:30，落在 T1 ±1h 内
-const T3 = '2026-12-15T14:00:00+08:00'; // slot 14:00
-const T4 = '2026-12-15T16:00:00+08:00'; // slot 16:00
-const T5 = '2026-12-15T18:00:00+08:00'; // slot 18:00
+const capacityDay = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+const CAP_DATE = capacityDay;
+const at = (day, time) => `${day}T${time}+08:00`;
+const CAP_T1 = at(CAP_DATE, '10:00:00');
+const T1 = at(DATE, '10:00:00'); // slot 10:00
+const T2 = at(DATE, '10:30:00'); // slot 10:30，落在 T1 ±1h 内
+const T3 = at(DATE, '14:00:00'); // slot 14:00
+const T4 = at(DATE, '16:00:00'); // slot 16:00
+const T5 = at(DATE, '18:00:00'); // slot 18:00
 const phoneMarker = () => `qa${Buffer.from(Math.random().toString(36).slice(2, 10)).toString('hex').slice(0, 8)}`;
 let memberId;
 let bookingCode;
@@ -148,7 +151,7 @@ describe('AC-08 预约新字段与床位×时段容量', () => {
     });
     assert.equal(first.status, 200, `首次占用应成功: ${first.status} ${first.text}`);
     const dup = await post('/api/appointments', {
-      token: adminToken, body: apptBody({ bedId: 'B3', appointmentTime: '2026-12-15T16:30:00+08:00' }),
+      token: adminToken, body: apptBody({ bedId: 'B3', appointmentTime: at(DATE, '16:30:00') }),
     });
     assert.equal(dup.status, 409, `同床位 ±1h 应 409: ${dup.status} ${dup.text}`);
     assert.match(dup.text, /床位在此时段已被占用/);
@@ -214,7 +217,7 @@ describe('AC-08 公开预约：既有 ±1h 冲突检测不回归 + 床位冲突 
     assert.equal(seed.status, 200);
     const dup = await post('/api/public/booking', {
       query: { code: bookingCode },
-      body: bookingBody(phone, '2026-12-15T14:30:00+08:00'),
+      body: bookingBody(phone, at(DATE, '14:30:00')),
     });
     assert.equal(dup.status, 409, `同手机号 ±1h 应 409: ${dup.status} ${dup.text}`);
     assert.match(dup.text, /您在该时段已有预约/);
@@ -227,7 +230,7 @@ describe('AC-08 公开预约：既有 ±1h 冲突检测不回归 + 床位冲突 
     assert.equal(seed.status, 200);
     const dup = await post('/api/public/booking', {
       query: { code: bookingCode },
-      body: bookingBody(qaPhone(), '2026-12-15T16:30:00+08:00', { assignedStaffId: DEMO_STAFF }),
+      body: bookingBody(qaPhone(), at(DATE, '16:30:00'), { assignedStaffId: DEMO_STAFF }),
     });
     assert.equal(dup.status, 409, `同员工 ±1h 应 409: ${dup.status} ${dup.text}`);
     assert.match(dup.text, /该美容师在所选时段已有预约/);
@@ -240,7 +243,7 @@ describe('AC-08 公开预约：既有 ±1h 冲突检测不回归 + 床位冲突 
     assert.equal(bedSeed.status, 200);
     const dup = await post('/api/public/booking', {
       query: { code: bookingCode },
-      body: bookingBody(qaPhone(), '2026-12-15T18:30:00+08:00', { bedId: 'B4' }),
+      body: bookingBody(qaPhone(), at(DATE, '18:30:00'), { bedId: 'B4' }),
     });
     assert.equal(dup.status, 409, `公开预约床位冲突应 409: ${dup.status} ${dup.text}`);
     assert.match(dup.text, /床位在此时段已被占用/);
@@ -248,7 +251,7 @@ describe('AC-08 公开预约：既有 ±1h 冲突检测不回归 + 床位冲突 
     const freshPhone = qaPhone();
     const ok = await post('/api/public/booking', {
       query: { code: bookingCode },
-      body: bookingBody(freshPhone, '2026-12-15T20:00:00+08:00', {
+      body: bookingBody(freshPhone, at(DATE, '20:00:00'), {
         customerType: 'RETURNING', sourceChannel: 'WALK_IN', bedId: 'B4',
       }),
     });
@@ -262,7 +265,7 @@ describe('AC-08 公开预约：既有 ±1h 冲突检测不回归 + 床位冲突 
     // 既有 1 分钟同 IP+手机号限流仍生效
     const throttled = await post('/api/public/booking', {
       query: { code: bookingCode },
-      body: bookingBody(freshPhone, '2026-12-15T21:00:00+08:00'),
+      body: bookingBody(freshPhone, at(DATE, '21:00:00')),
     });
     assert.equal(throttled.status, 429, `二次提交应被限流: ${throttled.status} ${throttled.text}`);
   });
