@@ -165,18 +165,16 @@ fastify.decorate("authenticate", async function(request, reply) {
       || tokenUser.username !== currentUser.username
       || tokenUser.role !== currentUser.role
       || tokenUser.credentialVersion !== credentialVersion(currentUser)) {
-      reply.code(401).send({ message: '会话已失效，请重新登录。' });
-      return false;
+      return reply.code(401).send({ message: '会话已失效，请重新登录。' });
     }
     if (currentUser.staffId) {
       const staff = await prisma.staff.findUnique({ where: { id: currentUser.staffId }, select: { status: true } });
-      if (!staff || staff.status !== 'ACTIVE') { reply.code(401).send({ message: '员工账号已停用' }); return false; }
+      if (!staff || staff.status !== 'ACTIVE') return reply.code(401).send({ message: '员工账号已停用' });
     }
     request.user = { id: currentUser.id, username: currentUser.username, role: currentUser.role, staffId: currentUser.staffId };
     return true;
   } catch (err) {
-    reply.code(401).send({ message: '认证失败：令牌无效或已过期，请重新登录。' });
-    return false;
+    return reply.code(401).send({ message: '认证失败：令牌无效或已过期，请重新登录。' });
   }
 });
 
@@ -216,7 +214,7 @@ fastify.decorate("hasRole", (requiredRoles) => {
   return async function(request, reply) {
     const rolesToCheck = Array.isArray(requiredRoles) ? requiredRoles : [requiredRoles];
     if (!request.user || !rolesToCheck.includes(request.user.role)) {
-      reply.code(403).send({ message: '权限不足，禁止访问此资源。' });
+      return reply.code(403).send({ message: '权限不足，禁止访问此资源。' });
     }
   }
 });
