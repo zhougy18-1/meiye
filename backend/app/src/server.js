@@ -37,6 +37,7 @@ import prisma from './db/prisma.js';
 import { credentialVersion, isConfiguredShopAccount } from './utils/shopIdentity.js';
 import { enforceShopAccess, maskManagerPayload } from './utils/shopAccess.js';
 import { beginActionAudit, finishActionAudit } from './services/actionAudit.js';
+import { logRequest } from './utils/logRequest.js';
 
 // Fastify 5.12 起数字跳数一律按不信任处理（校验不了直连的对端），填数字等于没开：
 // 生产环境拿不到 https 协议，Secure 的 session cookie 不下发，登录不了。宁可启动时报错
@@ -47,6 +48,7 @@ if (/^\d+$/.test(process.env.TRUST_PROXY || '')) {
 const fastify = Fastify({
   logger: {
     level: process.env.LOG_LEVEL || 'info',
+    serializers: { req: logRequest },
     redact: {
       paths: [
         'req.headers.authorization',

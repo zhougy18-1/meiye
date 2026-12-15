@@ -9,6 +9,7 @@ import { P0_GAP_POLICIES } from '../config/p0GapPolicies.js';
 import { computeDailyCapacity, assertNoBedConflict, BedConflictError } from '../utils/bookingCapacity.js';
 import { reserveStaff, SchedulingError } from '../services/appointmentScheduling.js';
 import { appointmentRequestHash, appointmentReplay } from '../services/appointmentRequest.js';
+import { writeBusinessAudit } from '../services/auditBusiness.js';
 
 async function verifyBookingCode(code) {
   if (!code || code.length < 2) return false;
@@ -22,6 +23,26 @@ async function verifyBookingCode(code) {
 }
 
 export default async function (fastify, opts) {
+
+  // Anonymous intent is durably recorded before processing. Never store query
+  // parameters, customer data or the booking access code.
+  fastify.addHook('onRequest', async (request, reply) => {
+    if (request.method !== 'POST') return;
+    try {
+      const entry = await prisma.actionLog.create({ data: { actorId: 'anonymous', actorName: 'anonymous', actorRole: 'PUBLIC', method: 'POST', path: '/api/public/booking', statusCode: 0 } });
+      request.publicBookingAuditId = entry.id;
+    } catch (error) {
+      request.log.error({ err: error }, '公开预约审计不可用');
+      return reply.code(503).send({ error: '服务暂不可用，请稍后重试' });
+    }
+  });
+  fastify.addHook('onSend', async (request, reply, payload) => {
+    if (request.publicBookingAuditId) {
+      try { await prisma.actionLog.update({ where: { id: request.publicBookingAuditId }, data: { statusCode: reply.statusCode, completedAt: new Date() } }); }
+      catch (error) { request.log.error({ err: error, auditId: request.publicBookingAuditId }, '公开预约审计待核查'); }
+    }
+    return payload;
+  });
 
   // 获取预约选项（服务、员工、可用时段）
   // P0 缺口补齐 EP-13：新增可选 date，返回 beds + capacity（床位 × 时段剩余可约）。
@@ -163,6 +184,7 @@ export default async function (fastify, opts) {
         staff: { select: { id: true, name: true } },
       }
     });
+      await writeBusinessAudit(tx, { id: 'anonymous', username: 'anonymous', role: 'PUBLIC' }, { action: 'public-appointment-create', targetType: 'appointment', targetId: created.id, method: 'POST', before: { exists: false }, after: { status: created.status, appointmentTime: created.appointmentTime, assignedStaffId: created.assignedStaffId || null } });
       await tx.appointmentRequest.update({ where: { requestKey }, data: { appointmentId: created.id } });
       return created;
     }, { isolationLevel: 'ReadCommitted' });

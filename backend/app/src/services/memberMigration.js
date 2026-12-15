@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import Decimal from 'decimal.js';
 import { generateUniqueId } from '../utils/id.js';
 import { createMigrationReportWorkbook, parseWorkbook } from './migrationExcel.js';
+import { writeBusinessAudit } from './auditBusiness.js';
 
 export class MemberMigrationError extends Error {
   constructor(message, statusCode = 400, details = null) {
@@ -104,10 +105,10 @@ export function createMemberMigrationService(db) {
         const report = await createMigrationReportWorkbook({ ...rejected, fileName: '未通过校验的导入文件.xlsx', createdByName: '当前管理员' });
         return { ...rejected, summary, canCommit: false, reportBase64: report.toString('base64'), persisted: false };
       }
-      const batch = await db.memberMigrationBatch.create({ data: {
+      const batch = await db.$transaction(async tx => { const created = await tx.memberMigrationBatch.create({ data: {
         fileName, fileHash, cutoffAt, snapshot, mappings,
         issues: jsonPlain(issues), previewSummary: summary, createdBy: actor.id, createdByName: actor.username,
-      } });
+      } }); await writeBusinessAudit(tx, actor, {action:'migration-preview',targetType:'memberMigrationBatch',targetId:created.id,method:'POST',after:{status:created.status,memberCount:summary.memberCount,balanceRecordCount:summary.balanceRecordCount,courseRecordCount:summary.courseRecordCount}}); return created; });
       return { ...batch, snapshot: batch.snapshot, issues, summary, canCommit: true, persisted: true };
     },
 
@@ -137,6 +138,7 @@ export function createMemberMigrationService(db) {
         const duplicate = await tx.memberMigrationBatch.findFirst({ where: { fileHash: batch.fileHash, status: 'COMMITTED', id: { not: id } } });
         if (duplicate) {
           await tx.memberMigrationBatch.update({ where: { id }, data: { status: 'DUPLICATE', resultSummary: { duplicateOf: duplicate.id } } });
+          await writeBusinessAudit(tx, actor, {action:'migration-duplicate',targetType:'memberMigrationBatch',targetId:id,method:'POST',before:{status:batch.status},after:{status:'DUPLICATE',duplicateOf:duplicate.id}});
           return { duplicateRejected: true, duplicateOf: duplicate.id };
         }
         const claimed = await tx.memberMigrationBatch.updateMany({ where: { id, status: 'PREVIEW' }, data: { status: 'COMMITTING', acknowledgements: warningCodes } });
@@ -227,7 +229,9 @@ export function createMemberMigrationService(db) {
           reconciled: Object.values(reconciliation).every(value => Number(value) === 0)
             && Object.values(projectReconciliation).every(item => Object.values(item).every(value => value === 0)) };
         if (!resultSummary.reconciled) throw new MemberMigrationError('数据库实存值与预览汇总不一致，已自动取消本次导入', 409, reconciliation);
-        return tx.memberMigrationBatch.update({ where: { id }, data: { status: 'COMMITTED', committedAt: new Date(), resultSummary } });
+        const updated = await tx.memberMigrationBatch.update({ where: { id }, data: { status: 'COMMITTED', committedAt: new Date(), resultSummary } });
+        await writeBusinessAudit(tx, actor, {action:'migration-commit',targetType:'memberMigrationBatch',targetId:id,method:'POST',before:{status:batch.status},after:{status:updated.status,memberCount:actual.memberCount,cardCount:actual.cardCount,holdingCount:actual.holdingCount,openingBalance:actual.openingBalance}});
+        return updated;
       }, { isolationLevel: 'Serializable', timeout: 30000 });
       if (outcome?.duplicateRejected) throw new MemberMigrationError('相同内容的文件已经成功导入', 409, { duplicateOf: outcome.duplicateOf });
       return outcome;
@@ -251,7 +255,9 @@ export function createMemberMigrationService(db) {
         await tx.packageHolding.deleteMany({ where: { importBatchId: id } });
         await tx.card.deleteMany({ where: { importBatchId: id } });
         await tx.member.deleteMany({ where: { importBatchId: id } });
-        return tx.memberMigrationBatch.update({ where: { id }, data: { status: 'ROLLED_BACK', rolledBackAt: new Date(), rolledBackBy: actor.id, rolledBackByName: actor.username, rollbackReason: reason.trim() } });
+        const updated = await tx.memberMigrationBatch.update({ where: { id }, data: { status: 'ROLLED_BACK', rolledBackAt: new Date(), rolledBackBy: actor.id, rolledBackByName: actor.username, rollbackReason: reason.trim() } });
+        await writeBusinessAudit(tx, actor, {action:'migration-rollback',targetType:'memberMigrationBatch',targetId:id,method:'POST',before:{status:batch.status,memberCount:members.length},after:{status:updated.status,memberCount:0}});
+        return updated;
       }, { isolationLevel: 'Serializable', timeout: 30000 });
     },
   };

@@ -3,6 +3,7 @@
 import prisma from '../db/prisma.js';
 import { generateId } from '../utils/id.js';
 import { createStaffSchema, updateStaffSchema, staffListQuerySchema } from '../schemas/staff.js';
+import { staffState, recordStaffAccountAudit } from '../services/staffAccountAudit.js';
 
 export default async function (fastify, opts) {
   const managerAndAdminAccess = { onRequest: [fastify.authenticate, fastify.hasRole(['ADMIN', 'MANAGER'])] };
@@ -20,7 +21,8 @@ export default async function (fastify, opts) {
       phone = null;
     }
 
-    const newStaff = await prisma.staff.create({
+    const newStaff = await prisma.$transaction(async tx => {
+      const created = await tx.staff.create({
       data: {
         id: generateId(), 
         name, 
@@ -32,6 +34,9 @@ export default async function (fastify, opts) {
         countsCommission: countsCommission !== undefined ? countsCommission : true,
         sortOrder: sortOrder || 99,
       },
+      });
+      await recordStaffAccountAudit(tx, request.user, 'staff-create', 'staff', created.id, null, staffState(created));
+      return created;
     });
     return newStaff;
   });
@@ -72,7 +77,8 @@ export default async function (fastify, opts) {
     if (sortOrder !== undefined) dataToUpdate.sortOrder = sortOrder;
     
     const updatedStaff = await prisma.$transaction(async tx => {
-      const old = await tx.staff.findUnique({ where: { id }, select: { status: true } });
+      await tx.$queryRaw`SELECT id FROM Staff WHERE id = ${id} FOR UPDATE`;
+      const old = await tx.staff.findUnique({ where: { id } });
       const updated = await tx.staff.update({ where: { id }, data: dataToUpdate });
       if (status !== undefined && old?.status !== status) {
         const user = await tx.user.findUnique({ where: { staffId: id }, select: { id: true } });
@@ -81,6 +87,7 @@ export default async function (fastify, opts) {
           await tx.refreshToken.deleteMany({ where: { userId: user.id } });
         }
       }
+      await recordStaffAccountAudit(tx, request.user, 'staff-update', 'staff', id, staffState(old), staffState(updated));
       return updated;
     });
     return updatedStaff;
@@ -90,19 +97,19 @@ export default async function (fastify, opts) {
   fastify.delete('/:id', managerAndAdminAccess, async (request, reply) => {
     const { id } = request.params;
     
-    const staff = await prisma.staff.findUnique({ where: { id } });
-    if (!staff) {
-      return reply.code(404).send({ message: '员工不存在' });
-    }
-    if (staff.status !== 'INACTIVE') {
-      return reply.code(400).send({ message: '删除失败：必须先将员工状态设为离职。' });
-    }
-
-    await prisma.$transaction(async (tx) => {
+    const outcome = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM Staff WHERE id = ${id} FOR UPDATE`;
+        const staff = await tx.staff.findUnique({ where: { id } });
+        if (!staff) return 404;
+        if (staff.status !== 'INACTIVE') return 400;
         await tx.transaction.updateMany({ where: { staffId: id }, data: { staffId: null } });
         await tx.appointment.updateMany({ where: { assignedStaffId: id }, data: { assignedStaffId: null } });
         await tx.staff.delete({ where: { id } });
+        await recordStaffAccountAudit(tx, request.user, 'staff-delete', 'staff', id, staffState(staff), { exists: false });
+        return 200;
     });
+    if (outcome === 404) return reply.code(404).send({ message: '员工不存在' });
+    if (outcome === 400) return reply.code(400).send({ message: '删除失败：必须先将员工状态设为离职。' });
 
     return { message: '员工已删除' };
   });

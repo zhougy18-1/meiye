@@ -2,6 +2,7 @@ import Decimal from 'decimal.js';
 import { createPackageService, PackageError } from '../services/packages.js';
 import { P0_GAP_POLICIES } from '../config/p0GapPolicies.js';
 import { shopDayRange } from '../utils/shopTime.js';
+import { writeBusinessAudit } from '../services/auditBusiness.js';
 
 const id = { type: 'string', minLength: 1, maxLength: 191, pattern: '^[a-zA-Z0-9_-]+$' };
 const money = { type: 'string', pattern: '^(0|[1-9][0-9]{0,7})(\\.[0-9]{1,2})?$' };
@@ -41,7 +42,11 @@ export default async function packagesRoutes(fastify, opts) {
     if (!input.name.trim() || !new Decimal(input.price).greaterThan(0)) throw new PackageError('套餐名称不能为空，价格必须大于 0', 400);
     const item = await db.service.findUnique({ where: { id: input.serviceId } });
     if (!item || item.status !== 'AVAILABLE') throw new PackageError('请选择可用的护理项目', 400);
-    return db.packagePlan.create({ data: { ...input, name: input.name.trim(), price: new Decimal(input.price).toFixed(2), createdBy: request.user.id }, include: { service: true } });
+    return db.$transaction(async tx => {
+      const plan = await tx.packagePlan.create({ data: { ...input, name: input.name.trim(), price: new Decimal(input.price).toFixed(2), createdBy: request.user.id }, include: { service: true } });
+      await writeBusinessAudit(tx, request.user, { action:'package-plan-create', targetType:'packagePlan', targetId:plan.id, method:'POST', after:{name:plan.name,serviceId:plan.serviceId,totalUses:plan.totalUses,price:plan.price,validDays:plan.validDays,active:plan.active} });
+      return plan;
+    });
   }));
   fastify.get('/holdings', { schema: { querystring: body({ memberId: id }, []) } }, request => service.listHoldings(request.query.memberId));
   fastify.get('/service-records', { schema: { querystring: body({
@@ -67,13 +72,18 @@ export default async function packagesRoutes(fastify, opts) {
     }));
   fastify.patch('/holdings/:id/status', { preHandler: manager, schema: { params, body: body({ status: { type: 'string', enum: ['ACTIVE', 'PAUSED'] } }) } },
     handle(async request => {
-      const holding = await db.packageHolding.findUnique({ where: { id: request.params.id } });
+      return db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM PackageHolding WHERE id = ${request.params.id} FOR UPDATE`;
+      const holding = await tx.packageHolding.findUnique({ where: { id: request.params.id } });
       if (!holding) throw new PackageError('次卡不存在', 404);
       // 终态不可逆：已退款/作废的套餐不允许通过暂停/恢复接口回到 ACTIVE 后再扣次。
       if (P0_GAP_POLICIES.CLOSED_STATUSES.includes(holding.status)) {
         throw new PackageError('已退款或作废的套餐不可再变更状态');
       }
-      return db.packageHolding.update({ where: { id: request.params.id }, data: { status: request.body.status } });
+      const updated = await tx.packageHolding.update({ where: { id: request.params.id }, data: { status: request.body.status } });
+      await writeBusinessAudit(tx, request.user, { action:'package-status', targetType:'packageHolding', targetId:holding.id, before:{status:holding.status,remainingUses:holding.remainingUses}, after:{status:updated.status,remainingUses:updated.remainingUses} });
+      return updated;
+      }, { isolationLevel: 'ReadCommitted' });
     }));
   fastify.get('/summary', service.summary);
 

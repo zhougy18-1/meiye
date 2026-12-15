@@ -14,6 +14,7 @@ import { computeDailyCapacity, assertNoBedConflict, BedConflictError } from '../
 import { reserveStaff, SchedulingError } from '../services/appointmentScheduling.js';
 import { processMockOutbox } from '../services/wechatMockOutbox.js';
 import { appointmentRequestHash, appointmentReplay } from '../services/appointmentRequest.js';
+import { writeBusinessAudit } from '../services/auditBusiness.js';
 
 export default async function (fastify, opts) {
   applyAuth(fastify, opts);
@@ -181,13 +182,18 @@ export default async function (fastify, opts) {
       const { status } = request.body;
 
       const transitions = { PENDING: ['CONFIRMED', 'EXPIRED'], CONFIRMED: ['ARRIVED', 'EXPIRED'], ARRIVED: ['IN_SERVICE', 'EXPIRED'], IN_SERVICE: ['COMPLETED'], COMPLETED: [] };
-      const current = await prisma.appointment.findUnique({ where: { id } });
-      if (!current) return reply.code(404).send({ message: '预约不存在' });
-      if (current.status === status) return current;
-      if (!transitions[current.status]?.includes(status)) return reply.code(409).send({ message: '预约状态不能这样变更' });
-      const changed = await prisma.appointment.updateMany({ where: { id, status: current.status }, data: { status } });
-      if (changed.count !== 1) return reply.code(409).send({ message: '预约状态已变化，请刷新' });
-      return prisma.appointment.findUnique({ where: { id } });
+      const result = await prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM Appointment WHERE id = ${id} FOR UPDATE`;
+        const current = await tx.appointment.findUnique({ where: { id } });
+        if (!current) return { error: 404, message: '预约不存在' };
+        if (current.status === status) return { appointment: current };
+        if (!transitions[current.status]?.includes(status)) return { error: 409, message: '预约状态不能这样变更' };
+        const updated = await tx.appointment.update({ where: { id }, data: { status } });
+        await writeBusinessAudit(tx, request.user, { action: 'appointment-status', targetType: 'appointment', targetId: id, before: { status: current.status }, after: { status: updated.status } });
+        return { appointment: updated };
+      });
+      if (result.error) return reply.code(result.error).send({ message: result.message });
+      return result.appointment;
 
   });
 }
