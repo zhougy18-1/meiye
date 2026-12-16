@@ -40,12 +40,16 @@ export function maskPhone(phone) {
 
 const phoneKeys = new Set(['phone', 'customerPhone', 'memberPhone', 'phoneNumber', 'mobile']);
 
-export function memberSearchWhere(search, role) {
-  if (!search) return {};
-  return { OR: [
+export function memberSearchWhere(search, role, options = {}) {
+  // 已注销/已匿名化会员保留财务与审计链，但不应再出现在日常会员列表或总数中。
+  // 老板可显式请求 includeDeleted 以执行恢复/审计核对，默认仍只返回 ACTIVE。
+  const includeDeleted = options.includeDeleted === true && role === 'ADMIN';
+  const status = includeDeleted ? undefined : 'ACTIVE';
+  const filters = search ? { OR: [
     { name: { contains: search } },
     ...(role === 'ADMIN' ? [{ phone: { contains: search } }] : []),
-  ] };
+  ] } : {};
+  return status ? { AND: [{ status }, filters] } : filters;
 }
 
 export function transactionSearchWhere(search, role) {

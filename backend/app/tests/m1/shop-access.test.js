@@ -58,6 +58,16 @@ test('manager searches cannot use hidden phone digits as an oracle', () => {
   assert.equal(JSON.stringify(transactionSearchWhere('1234', 'ADMIN')).includes('phone'), true);
 });
 
+test('member list excludes anonymized deleted rows unless owner explicitly includes them', () => {
+  const defaultQuery = memberSearchWhere('', 'ADMIN');
+  assert.deepEqual(defaultQuery, { AND: [{ status: 'ACTIVE' }, {}] });
+  const searchQuery = memberSearchWhere('测试', 'MANAGER');
+  assert.equal(JSON.stringify(searchQuery).includes('ACTIVE'), true);
+  assert.deepEqual(memberSearchWhere('', 'ADMIN', { includeDeleted: true }), {});
+  // 店长不能绕过日常列表过滤查看已注销会员。
+  assert.equal(JSON.stringify(memberSearchWhere('', 'MANAGER', { includeDeleted: true })).includes('ACTIVE'), true);
+});
+
 test('manager responses mask nested phones while owner responses retain them', () => {
   const original = { phone: '13812345678', customerPhone: '13912345678', member: { phone: '13712345678' },
     rows: [{ memberPhone: '13612345678' }], amount: 99 };
