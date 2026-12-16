@@ -122,6 +122,26 @@
           </transition>
         </router-view>
       </div>
+      <footer class="site-footer" aria-label="备案与版权信息">
+        <div class="site-footer__inner">
+          <a
+            class="filing-link icp-filing"
+            :href="appConfig.icpLicenseUrl"
+            target="_blank"
+            rel="noreferrer"
+          >{{ appConfig.icpLicenseNumber }}</a>
+          <a
+            class="filing-link psb-filing"
+            :href="appConfig.psbFilingUrl"
+            target="_blank"
+            rel="noreferrer"
+          >
+            <img :src="appConfig.psbFilingIcon" alt="公安备案图标" width="18" height="20" />
+            <span>{{ appConfig.psbFilingNumber }}</span>
+          </a>
+          <span class="copyright">© {{ new Date().getFullYear() }} {{ appConfig.copyrightHolder }} 版权所有</span>
+        </div>
+      </footer>
     </main>
     
     <!-- 移动端底部导航栏 -->
@@ -382,6 +402,36 @@ watch(() => uiStore.fontSize, (newSize) => {
 .main-content-wrapper {
   padding: 24px;
 }
+.site-footer {
+  width: 100%;
+  padding: 8px 24px 24px;
+  flex: 0 0 auto;
+}
+.site-footer__inner {
+  max-width: 1400px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+.filing-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: inherit;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.filing-link:hover,
+.filing-link:focus-visible { color: var(--el-color-primary); text-decoration: underline; }
+.psb-filing img { display: block; object-fit: contain; }
+.copyright { white-space: nowrap; }
 .report-accounting-note { max-width: 1400px; margin: 0 auto 14px; }
 .page-container {
   max-width: 1400px;
@@ -453,6 +503,8 @@ watch(() => uiStore.fontSize, (newSize) => {
   }
   .main-content-wrapper { padding: 0; }
   .page-container { padding: 15px; border-radius: 6px;}
+  .site-footer { padding: 8px 15px 84px; }
+  .site-footer__inner { gap: 5px 12px; font-size: 11px; }
 
   .mobile-nav {
       display: flex;

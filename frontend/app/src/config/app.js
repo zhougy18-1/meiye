@@ -29,6 +29,14 @@ export default {
   // 平台署名
   platformName: '青丝',
 
+  // 备案与版权信息（页脚随内容滚动，不使用悬浮定位）
+  icpLicenseNumber: '豫ICP备2026061529号',
+  icpLicenseUrl: 'https://beian.miit.gov.cn/',
+  psbFilingNumber: '豫公网安备41172302000261号',
+  psbFilingUrl: 'https://beian.mps.gov.cn/#/query/webSearch?code=41172302000261',
+  psbFilingIcon: '/images/psb-filing.png',
+  copyrightHolder: '光耀',
+
   // 资源文件路径（相对于 public 目录）
   logo: '/images/m77-brand-reference.png',
 
