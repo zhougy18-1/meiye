@@ -51,6 +51,22 @@ export default async function packagesRoutes(fastify, opts) {
       return plan;
     });
   }));
+  fastify.delete('/plans/:id', { preHandler: ownerOnly, schema: { params } }, handle(async request => {
+    return db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM PackagePlan WHERE id = ${request.params.id} FOR UPDATE`;
+      const plan = await tx.packagePlan.findUnique({ where: { id: request.params.id }, include: { service: { select: { name: true } } } });
+      if (!plan) throw new PackageError('套餐模板不存在', 404);
+      const holdingCount = await tx.packageHolding.count({ where: { planId: plan.id } });
+      if (holdingCount > 0) throw new PackageError('该套餐模板已有已售次卡，不能删除；请保留模板以维护历史台账', 409);
+      await tx.packagePlan.delete({ where: { id: plan.id } });
+      await writeBusinessAudit(tx, request.user, {
+        action: 'package-plan-delete', targetType: 'packagePlan', targetId: plan.id, method: 'DELETE',
+        before: { name: plan.name, serviceId: plan.serviceId, serviceName: plan.service?.name, totalUses: plan.totalUses, price: plan.price, validDays: plan.validDays, active: plan.active },
+        after: { deleted: true },
+      });
+      return { message: '套餐模板已删除' };
+    });
+  }));
   fastify.get('/holdings', { schema: { querystring: body({ memberId: id }, []) } }, request => service.listHoldings(request.query.memberId));
   fastify.get('/service-records', { schema: { querystring: body({
     date: { type: 'string', format: 'date' }, staffId: id,

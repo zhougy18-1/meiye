@@ -3,6 +3,7 @@ import request from './index.js';
 export const getPackageSummary = () => request({ url: '/packages/summary', method: 'get' });
 export const getPackagePlans = () => request({ url: '/packages/plans', method: 'get' });
 export const createPackagePlan = (data) => request({ url: '/packages/plans', method: 'post', data });
+export const deletePackagePlan = (id) => request({ url: `/packages/plans/${id}`, method: 'delete' });
 export const getPackageServices = () => request({ url: '/packages/services', method: 'get' });
 export const getPackageHoldings = (params) => request({ url: '/packages/holdings', method: 'get', params });
 export const purchasePackage = (data) => request({ url: '/packages/holdings', method: 'post', data });

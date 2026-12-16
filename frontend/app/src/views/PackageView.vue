@@ -18,6 +18,18 @@
       title="套餐收入使用独立台账，未合并原收银报表；扣次不会再次记收款。退款/作废只变更状态并留痕，套餐与历史扣次不会删除。"
     />
 
+    <el-card v-if="canManage" shadow="never" class="plan-management">
+      <template #header><div class="plan-management-head"><strong>套餐模板管理</strong><span class="muted">老板可删除无已售次卡引用的模板；有引用会保留台账</span></div></template>
+      <el-table :data="plans" size="small" stripe>
+        <el-table-column label="套餐模板" min-width="180"><template #default="{ row }">{{ row.name }}</template></el-table-column>
+        <el-table-column label="项目" min-width="120"><template #default="{ row }">{{ row.service?.name || '—' }}</template></el-table-column>
+        <el-table-column label="次数" width="80" prop="totalUses" />
+        <el-table-column label="售价" width="90"><template #default="{ row }">¥{{ row.price }}</template></el-table-column>
+        <el-table-column label="状态" width="80"><template #default="{ row }">{{ row.active ? '启用' : '停用' }}</template></el-table-column>
+        <el-table-column label="操作" width="100" fixed="right"><template #default="{ row }"><el-button link type="danger" @click="removePlan(row)">删除</el-button></template></el-table-column>
+      </el-table>
+    </el-card>
+
     <div v-if="userStore.userRole !== 'CASHIER'" class="summary-grid">
       <el-card shadow="never"><span>已售套餐</span><strong>{{ summary.holdingCount || 0 }}</strong></el-card>
       <el-card shadow="never"><span>套餐实收</span><strong>¥{{ summary.paidAmount || '0.00' }}</strong></el-card>
@@ -316,7 +328,7 @@ import { getStaffList } from '@/api/staff.js';
 import {
   createPackagePlan, getPackageHoldings, getPackagePlans, getPackageServices,
   getPackageSummary, purchasePackage, redeemPackage, reversePackageUsage, setPackageStatus,
-  refundPackage, voidPackage, getPackageAudits, getServiceRecords, deletePackageHolding,
+  refundPackage, voidPackage, getPackageAudits, getServiceRecords, deletePackageHolding, deletePackagePlan,
 } from '@/api/package.js';
 
 const userStore = useUserStore();
@@ -406,6 +418,18 @@ async function savePlan() {
     planDialog.value = false;
     await loadAll();
   } finally { saving.value = false; }
+}
+
+async function removePlan(row) {
+  try {
+    await ElMessageBox.confirm(`删除模板“${row.name}”？仅无已售次卡引用的模板允许删除。`, '老板确认删除', { type: 'warning' });
+    await deletePackagePlan(row.id);
+    ElMessage.success('套餐模板已删除');
+    await loadAll();
+  } catch (error) {
+    if (error === 'cancel' || error === 'close') return;
+    throw error;
+  }
 }
 
 function openPurchase() {
@@ -560,6 +584,7 @@ onMounted(async () => {
 
 <style scoped>
 .package-page { display: grid; gap: 18px; }
+.plan-management-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .page-heading, .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .page-heading h2 { margin: 0 0 6px; }
 .page-heading p, .muted, small { color: #909399; margin: 0; }
@@ -587,5 +612,6 @@ small { display: block; margin: 4px 0; }
   .records-cards { display: block; max-height: 50vh; overflow-y: auto; }
   .holdings-table { display: none; }
   .holdings-cards { display: grid; gap: 12px; }
+  .plan-management-head { align-items: flex-start; flex-direction: column; }
 }
 </style>
