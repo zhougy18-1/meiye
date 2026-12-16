@@ -111,7 +111,7 @@ export default async function packagesRoutes(fastify, opts) {
     action: 'VOID',
   }, request.user)));
 
-  // 已作废/已退款的次卡仅老板可删除；有扣次或审计引用时保留台账，避免破坏财务链。
+  // 已作废/已退款的次卡仅老板可删除；扣次记录仍阻止删除，作废/退款审计则在置空关联后保留快照台账。
   fastify.delete('/holdings/:id', { preHandler: ownerOnly, schema: { params } }, handle(async request => {
     return db.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM PackageHolding WHERE id = ${request.params.id} FOR UPDATE`;
@@ -122,7 +122,23 @@ export default async function packagesRoutes(fastify, opts) {
         tx.packageUsage.count({ where: { holdingId: holding.id } }),
         tx.packageRefundAudit.count({ where: { holdingId: holding.id } }),
       ]);
-      if (usageCount || auditCount) throw new PackageError('该次卡已有扣次或审计记录，不能删除；请保留台账', 409);
+      if (usageCount) throw new PackageError('该次卡已有扣次记录，不能删除；请保留台账', 409);
+      if (auditCount) {
+        await tx.packageRefundAudit.updateMany({
+          where: { holdingId: holding.id },
+          data: { holdingSnapshot: {
+            id: holding.id,
+            memberId: holding.memberId,
+            planId: holding.planId,
+            planName: holding.planName,
+            paidAmount: holding.paidAmount.toString(),
+            status: holding.status,
+            totalUses: holding.totalUses,
+            remainingUses: holding.remainingUses,
+            purchasedAt: holding.purchasedAt.toISOString(),
+          } },
+        });
+      }
       await tx.packageHolding.delete({ where: { id: holding.id } });
       await writeBusinessAudit(tx, request.user, { action:'package-holding-delete', targetType:'packageHolding', targetId:holding.id, before:{status:holding.status,memberId:holding.memberId,planName:holding.planName,paidAmount:holding.paidAmount}, after:{deleted:true} });
       return { message: '已作废次卡已删除' };

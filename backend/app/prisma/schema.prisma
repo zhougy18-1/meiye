@@ -558,7 +558,8 @@ model PackageUsage {
 // 不写旧 Transaction、不删除 PackageHolding / PackageUsage；购买快照留在 PackageHolding 上不冗余复制。
 model PackageRefundAudit {
   id                  String         @id @default(cuid())
-  holdingId           String
+  // 可作废次卡被老板删除后仍保留审计台账；关联置空，快照保存被删次卡关键信息。
+  holdingId           String?
   action              String         @db.VarChar(16)
   refundAmount        Decimal        @db.Decimal(10, 2)
   remainingUsesBefore Int
@@ -570,7 +571,8 @@ model PackageRefundAudit {
   operatorName        String
   occurredAt          DateTime       @default(now())
   requestKey          String         @unique @db.VarChar(128)
-  holding             PackageHolding @relation(fields: [holdingId], references: [id], onDelete: Restrict)
+  holdingSnapshot     Json?
+  holding             PackageHolding? @relation(fields: [holdingId], references: [id], onDelete: SetNull)
 
   @@index([holdingId, occurredAt])
   @@index([occurredAt])
