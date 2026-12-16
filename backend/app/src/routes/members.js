@@ -63,13 +63,13 @@ export default async function (fastify, opts) {
 
   // 获取会员列表 - 添加缓存
   fastify.get('/', async (request, reply) => {
-    const { page = 1, limit = 10, search = '', includeCards = 'false' } = request.query;
+    const { page = 1, limit = 10, search = '', includeCards = 'false', includeDeleted = 'false' } = request.query;
     const pageNum = parseInt(page, 10) || 1;
     const limitNum = Math.min(Math.max(parseInt(limit, 10) || 10, 1), 100);
     const validPageNum = Math.max(pageNum, 1);
     const skip = (validPageNum - 1) * limitNum;
 
-      const where = memberSearchWhere(search, request.user.role);
+      const where = memberSearchWhere(search, request.user.role, { includeDeleted: includeDeleted === 'true' });
 
       const shouldIncludeCards = includeCards === 'true';
 
