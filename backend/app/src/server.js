@@ -89,7 +89,10 @@ fastify.register(fastifyCors, {
     if (!origin || corsOrigins.includes(origin)) {
       cb(null, true);
     } else {
-      cb(new Error('Not allowed by CORS'));
+      const error = new Error('Not allowed by CORS');
+      error.code = 'CORS_ORIGIN_DENIED';
+      error.statusCode = 403;
+      cb(error);
     }
   },
   credentials: true,
@@ -225,7 +228,8 @@ fastify.get('/api/audit-logs', { onRequest: [fastify.authenticate, fastify.hasRo
 
 // --- 全局错误处理器 ---
 fastify.setErrorHandler(function (error, request, reply) {
-  request.log.error(error);
+  if (error.code === 'CORS_ORIGIN_DENIED') request.log.warn({ code: error.code }, error.message);
+  else request.log.error(error);
   // 业务级错误：原子扣减失败（卡余额不足）
   if (error.message === 'INSUFFICIENT_BALANCE') {
     return reply.code(400).send({ message: '卡片余额不足，请刷新后重试' });

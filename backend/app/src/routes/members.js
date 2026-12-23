@@ -188,7 +188,7 @@ export default async function (fastify, opts) {
       });
 
 
-      reply.send({
+      return reply.send({
         data: members,
         total,
         page: validPageNum,

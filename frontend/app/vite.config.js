@@ -17,6 +17,11 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url))
     }
   },
+  // Vite's dependency resolver excludes CSS. Render both JS and CSS preload
+  // URLs from the site root so chunks under /js/ cannot request /js/css/.
+  experimental: {
+    renderBuiltUrl: filename => `/${filename.replace(/^\/+/, '')}`,
+  },
   // 构建优化配置
   build: {
     target: 'esnext',

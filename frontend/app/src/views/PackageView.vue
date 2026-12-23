@@ -44,7 +44,7 @@
       <el-button v-if="['ADMIN', 'MANAGER'].includes(userStore.userRole)" @click="openServiceRecords">服务记录</el-button>
     </div>
 
-    <el-table class="holdings-table" :data="filteredHoldings" v-loading="loading" row-key="id" stripe>
+    <el-table class="holdings-table" :data="filteredHoldings" v-loading="loading" row-key="id" stripe @expand-change="onHoldingExpand">
       <el-table-column type="expand">
         <template #default="scope">
           <div class="usage-panel">
@@ -71,9 +71,13 @@
               </el-timeline-item>
             </el-timeline>
 
-            <div class="audit-panel">
+            <div v-if="canManage" class="audit-panel" v-loading="auditLoading[scope.row.id]">
               <div class="usage-title">退款 / 作废审计记录</div>
-              <el-empty v-if="!auditMap[scope.row.id]?.length" description="暂无退款或作废记录" :image-size="56" />
+              <div v-if="auditErrors[scope.row.id]">
+                <el-alert :title="auditErrors[scope.row.id]" type="warning" :closable="false" />
+                <el-button link @click="loadAudit(scope.row.id, true)">重新加载</el-button>
+              </div>
+              <el-empty v-else-if="!auditMap[scope.row.id]?.length" :description="auditLoading[scope.row.id] ? '正在加载审计记录' : '暂无退款或作废记录'" :image-size="56" />
               <el-table v-else :data="auditMap[scope.row.id]" size="small" border>
                 <el-table-column label="时间" width="165">
                   <template #default="{ row }">{{ formatDate(row.occurredAt) }}</template>
@@ -287,8 +291,13 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="auditDialog" title="套餐退款 / 作废审计记录" width="860px">
-      <el-empty v-if="!currentAudits.length" description="暂无退款或作废记录" :image-size="72" />
+    <el-dialog v-model="auditDialog" title="套餐退款 / 作废审计记录" width="min(860px, 96vw)">
+      <div v-loading="auditLoading[auditTarget?.id]">
+      <div v-if="auditErrors[auditTarget?.id]">
+        <el-alert :title="auditErrors[auditTarget.id]" type="warning" :closable="false" />
+        <el-button link @click="loadAudit(auditTarget.id, true)">重新加载</el-button>
+      </div>
+      <el-empty v-else-if="!currentAudits.length" :description="auditLoading[auditTarget?.id] ? '正在加载审计记录' : '暂无退款或作废记录'" :image-size="72" />
       <el-table v-else :data="currentAudits" size="small" border>
         <el-table-column label="时间" width="165">
           <template #default="{ row }">{{ formatDate(row.occurredAt) }}</template>
@@ -315,6 +324,7 @@
           <template #default="{ row }">{{ row.operatorName }}</template>
         </el-table-column>
       </el-table>
+      </div>
     </el-dialog>
   </div>
 </template>
@@ -330,6 +340,7 @@ import {
   getPackageSummary, purchasePackage, redeemPackage, reversePackageUsage, setPackageStatus,
   refundPackage, voidPackage, getPackageAudits, getServiceRecords, deletePackageHolding, deletePackagePlan,
 } from '@/api/package.js';
+import { createLazyAuditLoader } from '@/utils/lazyAudit.js';
 
 const userStore = useUserStore();
 const canManage = computed(() => userStore.userRole === 'ADMIN');
@@ -379,6 +390,9 @@ const closeoutForm = reactive({ action: 'REFUND', refundAmount: '', reason: '', 
 const auditDialog = ref(false);
 const auditTarget = ref(null);
 const auditMap = reactive({});
+const auditLoading = reactive({});
+const auditErrors = reactive({});
+const auditLoader = createLazyAuditLoader(getPackageAudits, { data: auditMap, loading: auditLoading, errors: auditErrors });
 const currentAudits = computed(() => (auditTarget.value ? auditMap[auditTarget.value.id] || [] : []));
 
 const activePlans = computed(() => plans.value.filter(item => item.active));
@@ -401,11 +415,7 @@ async function loadAll() {
     services.value = serviceData;
     members.value = memberData.members || memberData.data || [];
     Object.assign(summary, summaryData);
-    const auditEntries = userStore.userRole === 'ADMIN' ? await Promise.all(
-      holdingData.map(async item => [item.id, await getPackageAudits(item.id).catch(() => [])]),
-    ) : [];
-    Object.keys(auditMap).forEach(key => delete auditMap[key]);
-    Object.assign(auditMap, Object.fromEntries(auditEntries));
+    auditLoader.reset();
   } finally { loading.value = false; }
 }
 
@@ -537,9 +547,18 @@ async function saveCloseout() {
   } finally { saving.value = false; }
 }
 
+async function loadAudit(id, force = false) {
+  if (!canManage.value || !id) return;
+  try { await auditLoader.load(id, { force }); }
+  catch { /* The request interceptor reports the error; the ledger keeps a retry state. */ }
+}
+function onHoldingExpand(row, expandedRows) {
+  if (expandedRows.some(item => item.id === row.id)) return loadAudit(row.id);
+}
 function openAudits(row) {
   auditTarget.value = row;
   auditDialog.value = true;
+  return loadAudit(row.id);
 }
 
 async function removeHolding(row) {

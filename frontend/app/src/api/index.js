@@ -5,12 +5,16 @@ import { ElMessage } from 'element-plus';
 import { useUserStore } from '@/stores/user';
 import { refreshToken as refreshTokenApi } from './auth';
 import { setTimezoneHeader } from '@/utils/timezone-unified';
+import { createRateLimitPolicy } from '@/utils/rateLimitRetry.js';
 
 const service = axios.create({
   baseURL: '/api',
   timeout: 10000,
   // 让 httpOnly cookie（refresh token、验证码 session）随请求自动发送
   withCredentials: true,
+});
+const rateLimits = createRateLimitPolicy({
+  notify: message => ElMessage.warning({ message, duration: 5000 }),
 });
 
 // 请求拦截器
@@ -56,7 +60,8 @@ const processQueue = (error, token = null) => {
 service.interceptors.response.use(
   (response) => response.data,
   (error) => {
-    const originalRequest = error.config;
+    if (error.response?.status === 429) return rateLimits.handle(error, config => service(config));
+    const originalRequest = error.config || {};
     
     // 登录/刷新接口自身返回的 401 不走刷新流程：
     // 登录密码错误应直接提示用户，刷新失败应直接登出
@@ -119,16 +124,7 @@ service.interceptors.response.use(
     const message = error.response?.data?.message || '服务器发生未知错误';
     const messageType = error.response?.status >= 500 ? 'error' : 'warning';
     
-    // 避免对 429 速率限制错误弹出通用提示
-    if (error.response?.status !== 429) {
-        ElMessage({
-            message: message,
-            type: messageType,
-            duration: 5 * 1000,
-        });
-    } else {
-        ElMessage.error('您的操作过于频繁，请稍后再试。');
-    }
+    ElMessage({ message, type: messageType, duration: 5 * 1000 });
     
     return Promise.reject(error);
   }
