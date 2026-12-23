@@ -66,7 +66,7 @@ export default async function (fastify, opts) {
     });
     request.session.captcha = captcha.text.toLowerCase();
     reply.type('image/svg+xml');
-    reply.send(captcha.data);
+    return reply.send(captcha.data);
   });
   
   fastify.post('/login', { schema: loginSchema, ...loginRateLimit }, async (request, reply) => {
