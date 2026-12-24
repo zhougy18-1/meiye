@@ -2,10 +2,14 @@
   <el-dialog 
     v-model="isDialogVisible" 
     :title="isEditMode ? '编辑会员' : '新增会员'" 
-    width="500px" 
+    width="min(560px, 95vw)"
+    class="member-form-dialog"
+    :close-on-click-modal="!isSubmitLoading"
+    :close-on-press-escape="!isSubmitLoading"
+    :show-close="!isSubmitLoading"
     @closed="onDialogClosed"
   >
-    <el-form ref="formRef" :model="formData" :rules="formRules" label-width="80px">
+    <el-form ref="formRef" :model="formData" :rules="formRules" label-width="80px" :disabled="isSubmitLoading">
       <el-form-item label="姓名" prop="name">
         <el-input v-model="formData.name" placeholder="请输入会员姓名" />
       </el-form-item>
@@ -22,6 +26,44 @@
       <el-form-item label="生日" prop="birthday">
         <el-date-picker v-model="formData.birthday" type="date" value-format="YYYY-MM-DD" placeholder="选择生日" style="width: 100%;"/>
       </el-form-item>
+
+      <section v-if="!isEditMode" class="enrollment-section" aria-label="会员卡等级选择">
+        <h3>会员卡等级</h3>
+        <p class="enrollment-hint">默认仅建档；选择在售等级后，将同时办卡并记录实际收款。</p>
+        <template v-if="userStore.userRole === 'ADMIN'">
+          <el-form-item label="卡等级" prop="cardTypeId">
+            <el-select v-model="formData.cardTypeId" placeholder="仅建档，暂不办卡" :loading="cardOptionsLoading" :disabled="cardOptionsLoading || !!cardOptionsError" style="width:100%" clearable aria-label="会员卡等级">
+              <el-option label="仅建档，暂不办卡" value="" />
+              <el-option v-for="type in cardTypes" :key="type.id" :value="type.id" :label="`${type.name} · ${formatCurrency(type.initialPrice)}`" />
+            </el-select>
+          </el-form-item>
+          <div v-if="cardOptionsError" class="enrollment-error" role="alert">
+            {{ cardOptionsError }} <el-button link type="primary" @click="loadCardOptions">重新加载</el-button>
+          </div>
+          <p v-else-if="!cardOptionsLoading && !cardTypes.length" class="enrollment-hint">暂无在售等级，可先仅建档；老板可在设置中配置会员卡类型。</p>
+          <template v-if="selectedCardType">
+            <dl class="enrollment-summary">
+              <div><dt>办卡实收（元）</dt><dd>{{ formatCurrency(selectedCardType.initialPrice) }}</dd></div>
+              <div><dt>初始余额（元）</dt><dd>{{ formatCurrency(selectedCardType.initialPrice) }}</dd></div>
+              <div><dt>消费折扣</dt><dd>{{ discountLabel(selectedCardType.discountRate) }}</dd></div>
+            </dl>
+            <el-form-item label="支付方式" prop="paymentMethod">
+              <el-select v-model="formData.paymentMethod" placeholder="选择实际收款方式" style="width:100%">
+                <el-option v-for="option in ISSUE_CARD_PAYMENT_OPTIONS" :key="option.value" :label="option.label" :value="option.value" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="归属员工" prop="staffId">
+              <el-select v-model="formData.staffId" placeholder="可不指定业绩归属" clearable style="width:100%">
+                <el-option v-for="staff in enrollmentStaff" :key="staff.id" :label="`${staff.name} (${staff.position})`" :value="staff.id" />
+              </el-select>
+            </el-form-item>
+            <el-form-item prop="paymentConfirmed" label-width="0">
+              <el-checkbox v-model="formData.paymentConfirmed">已核对实收 {{ formatCurrency(selectedCardType.initialPrice) }}，确认同时办卡</el-checkbox>
+            </el-form-item>
+          </template>
+        </template>
+        <p v-else class="enrollment-hint">当前账号可建会员档案；会员卡办理请由老板操作。</p>
+      </section>
 
       <el-form-item label="消费短信">
         <div class="sms-consent-row">
@@ -47,6 +89,7 @@
         <el-input v-model="formData.notes" type="textarea" placeholder="请输入备注" />
       </el-form-item>
     </el-form>
+    <el-alert v-if="submitError" class="member-submit-error" :title="submitError" type="error" :closable="false" show-icon />
 
     <template #footer>
       <div class="dialog-footer">
@@ -84,7 +127,7 @@
 
         <!-- 右侧常规操作区域 -->
         <div>
-          <el-button @click="isDialogVisible = false">取消</el-button>
+          <el-button @click="isDialogVisible = false" :disabled="isSubmitLoading">取消</el-button>
           <el-button type="primary" @click="handleSubmit" :loading="isSubmitLoading" :disabled="formData.status === 'DELETED'">确定</el-button>
         </div>
       </div>
@@ -93,24 +136,46 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed } from 'vue';
+import { ref, reactive, computed, watch } from 'vue';
 import { addMember, updateMember, deleteMember, purgeMember, restoreMember } from '@/api/member.js';
 import { useUserStore } from '@/stores/user.js';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { getCardTypeList } from '@/api/cardType.js';
+import { getStaffList } from '@/api/staff.js';
+import { ISSUE_CARD_PAYMENT_OPTIONS } from '@/constants/payment.js';
+import { formatCurrency, toDecimal } from '@/utils/currency.js';
 
 const userStore = useUserStore();
 const isDialogVisible = ref(false);
 const isSubmitLoading = ref(false);
 const isDeleteLoading = ref(false);
 const formRef = ref(null);
+const cardTypes = ref([]), enrollmentStaff = ref([]), cardOptionsLoading = ref(false), cardOptionsError = ref(''), submitError = ref('');
+const pendingSlot = 'm77-pending-member-enrollment';
 
 const getInitialFormData = () => ({
   id: null, name: '', phone: '', gender: 'UNKNOWN',
-  birthday: null, status: 'ACTIVE', notes: '', smsNotificationEnabled: false
+  birthday: null, status: 'ACTIVE', notes: '', smsNotificationEnabled: false,
+  cardTypeId: '', paymentMethod: '', staffId: null, paymentConfirmed: false,
 });
 
 const formData = reactive(getInitialFormData());
 const isEditMode = computed(() => !!formData.id);
+const selectedCardType = computed(() => cardTypes.value.find(type => type.id === formData.cardTypeId));
+watch(() => formData.cardTypeId, () => { formData.paymentConfirmed = false; });
+const discountLabel = rate => `${toDecimal(rate).times(10).toString()}折`;
+async function loadCardOptions() {
+  cardOptionsLoading.value = true;
+  cardOptionsError.value = '';
+  try {
+    const [types, staff] = await Promise.all([getCardTypeList({ status: 'AVAILABLE' }), getStaffList({ status: 'ACTIVE' })]);
+    cardTypes.value = types.filter(type => type.status === 'AVAILABLE');
+    enrollmentStaff.value = staff.filter(item => item.status === 'ACTIVE' && item.countsCommission);
+  } catch {
+    cardOptionsError.value = '会员卡等级加载失败，仍可仅建档。';
+    formData.cardTypeId = '';
+  } finally { cardOptionsLoading.value = false; }
+}
 
 const formRules = {
   name: [{ required: true, message: '请输入姓名', trigger: 'blur' }],
@@ -131,11 +196,14 @@ const formRules = {
       }, 
       trigger: 'blur' 
     }
-  ]
+  ],
+  paymentMethod: [{ validator: (_, value, callback) => callback(selectedCardType.value && !value ? new Error('请选择实际收款方式') : undefined), trigger: 'change' }],
+  paymentConfirmed: [{ validator: (_, value, callback) => callback(selectedCardType.value && !value ? new Error('请先核对实收金额并勾选确认') : undefined), trigger: 'change' }],
 };
 const emit = defineEmits(['success']);
 
 const open = (memberData = null) => {
+  submitError.value = '';
   if (memberData) {
     Object.assign(formData, getInitialFormData(), {
       id: memberData.id,
@@ -154,6 +222,7 @@ const open = (memberData = null) => {
     Object.assign(formData, getInitialFormData());
   }
   isDialogVisible.value = true;
+  if (!memberData && userStore.userRole === 'ADMIN') loadCardOptions();
 };
 
 const onDialogClosed = () => {
@@ -161,11 +230,28 @@ const onDialogClosed = () => {
   if (formRef.value) formRef.value.clearValidate();
 };
 
+// Persist only a payload digest and a request key. Retrying the same request
+// after a network failure reuses the key without storing customer information.
+async function enrollmentPayload(payload) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(payload)));
+  const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  let pending;
+  try { pending = JSON.parse(sessionStorage.getItem(pendingSlot) || 'null'); } catch { pending = null; }
+  if (pending && pending.hash !== hash) {
+    await ElMessageBox.confirm('上次办卡结果尚未确认。请先核对会员及收款记录，确认没有重复，再提交不同资料。', '请先核对办卡结果', { confirmButtonText: '已核对，继续', cancelButtonText: '返回核对', type: 'warning' });
+    pending = null;
+  }
+  if (!pending) pending = { key: crypto.randomUUID(), hash };
+  sessionStorage.setItem(pendingSlot, JSON.stringify(pending));
+  return { ...payload, requestKey: pending.key };
+}
+
 const handleSubmit = async () => {
-  if (formData.status === 'DELETED') return;
+  if (formData.status === 'DELETED' || isSubmitLoading.value) return;
   await formRef.value.validate(async (valid) => {
     if (!valid) return;
     isSubmitLoading.value = true;
+    submitError.value = '';
     try {
       const payload = {
         name: formData.name,
@@ -176,13 +262,24 @@ const handleSubmit = async () => {
         smsNotificationEnabled: formData.smsNotificationEnabled,
         ...(isEditMode.value ? { status: formData.status } : {}),
       };
-      const apiCall = isEditMode.value 
+      if (!isEditMode.value && formData.cardTypeId) {
+        if (!selectedCardType.value || cardOptionsError.value) throw new Error('请重新加载并选择会员卡等级');
+        Object.assign(payload, { cardTypeId: formData.cardTypeId, quotedPrice: toDecimal(selectedCardType.value.initialPrice).toFixed(2), paymentMethod: formData.paymentMethod, staffId: formData.staffId || null });
+      } else if (!isEditMode.value && sessionStorage.getItem(pendingSlot)) {
+        await ElMessageBox.confirm('上次办卡结果尚未确认。请先核对会员及收款记录，确认后再仅建档，避免重复建立会员。', '请先核对办卡结果', { confirmButtonText: '已核对，继续仅建档', cancelButtonText: '返回核对', type: 'warning' });
+        sessionStorage.removeItem(pendingSlot);
+      }
+      const apiCall = isEditMode.value
         ? updateMember(formData.id, payload)
-        : addMember(payload);
+        : addMember(formData.cardTypeId ? await enrollmentPayload(payload) : payload);
       await apiCall;
-      ElMessage.success(`${isEditMode.value ? '更新' : '新增'}会员成功`);
+      if (!isEditMode.value && formData.cardTypeId) sessionStorage.removeItem(pendingSlot);
+      ElMessage.success(formData.cardTypeId && !isEditMode.value ? '会员建档及办卡成功' : `${isEditMode.value ? '更新' : '新增'}会员成功`);
       isDialogVisible.value = false;
       emit('success');
+    } catch (error) {
+      if (error === 'cancel' || error === 'close') return;
+      submitError.value = error.response?.data?.message || error.message || '提交失败，请核对后重试；办卡重试会复用原请求编号。';
     } finally {
       isSubmitLoading.value = false;
     }
@@ -236,6 +333,25 @@ defineExpose({ open });
   align-items: center;
 }
 .sms-consent-row { display: flex; align-items: center; gap: 10px; color: #606266; line-height: 1.5; }
+.enrollment-section { margin: 4px 0 18px; padding: 16px 12px 0; border: 1px solid #dce4e1; border-radius: 10px; background: #f7faf8; }
+.enrollment-section h3 { margin: 0 0 6px; font-size: 15px; }
+.enrollment-hint { margin: 0 0 14px; color: #606266; font-size: 12px; line-height: 1.6; }
+.enrollment-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px; margin: 0 0 16px; background: white; border-radius: 8px; }
+.enrollment-summary dt { color: #606266; font-size: 12px; }
+.enrollment-summary dd { margin: 6px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.enrollment-error { color: #b42318; font-size: 13px; margin-bottom: 14px; }
+.enrollment-section :deep(.el-checkbox) { height: auto; min-height: 44px; white-space: normal; }
+.enrollment-section :deep(.el-checkbox__label) { white-space: normal; line-height: 1.6; }
+.member-submit-error { margin-bottom: 16px; }
+.member-form-dialog .dialog-footer { gap: 12px; flex-wrap: wrap; }
+@media (max-width: 767px) {
+  .enrollment-section { padding: 12px 10px 0; }
+  .enrollment-summary { grid-template-columns: 1fr; }
+  .enrollment-summary > div { display: flex; justify-content: space-between; gap: 8px; }
+  .enrollment-summary dd { margin: 0; }
+  .enrollment-section :deep(.el-select__wrapper), .dialog-footer :deep(.el-button) { min-height: 44px; }
+  .sms-consent-row { align-items: flex-start; }
+}
 
 :global(.el-dialog) {
   @media (max-width: 767px) {

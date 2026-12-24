@@ -5,13 +5,14 @@ export class SchedulingError extends Error {
 }
 
 // Caller holds a transaction; locking the staff row serializes concurrent bookings.
-export async function reserveStaff(tx, staffId, start, end) {
+export async function reserveStaff(tx, staffId, start, end, excludeAppointmentId = null) {
   if (!staffId) return;
   await tx.$queryRaw`SELECT id FROM Staff WHERE id = ${staffId} FOR UPDATE`;
   const staff = await tx.staff.findUnique({ where: { id: staffId } });
   if (!staff || staff.status !== 'ACTIVE' || !staff.canPerformService) throw new SchedulingError('请选择在职美容师', 400);
   const legacyStart = new Date(start.getTime() - 60 * 60 * 1000);
   const conflict = await tx.appointment.findFirst({ where: {
+    ...(excludeAppointmentId && { id: { not: excludeAppointmentId } }),
     assignedStaffId: staffId, status: { in: occupyingStatuses }, appointmentTime: { lt: end },
     OR: [{ endTime: { gt: start } }, { endTime: null, appointmentTime: { gt: legacyStart } }],
   }, select: { id: true } });

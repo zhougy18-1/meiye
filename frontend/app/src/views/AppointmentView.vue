@@ -43,6 +43,7 @@
     </div>
     <p class="calendar-hint">左右滑动查看其他美容师。历史预约未记录结束时间，按一小时兼容显示。</p>
     <AppointmentForm v-if="canEdit" ref="formComponent" @success="load" />
+    <AppointmentRescheduleForm v-if="canEdit" ref="rescheduleForm" @success="onRescheduled" />
     <el-dialog v-model="detailVisible" title="预约详情" width="min(520px, 95vw)">
       <template v-if="selected">
         <div class="details"><strong>{{ selected.customerName }}</strong><span>{{ selected.customerPhone || '未填写电话' }}</span>
@@ -58,6 +59,7 @@
           <el-option v-for="holding in matchingHoldings" :key="holding.id" :value="holding.id" :label="`${holding.planName}（剩余 ${holding.remainingUses} 次）`" />
         </el-select>
         <div v-if="canEdit" class="detail-actions">
+          <el-button v-if="canReschedule(selected)" @click="openReschedule">调整预约</el-button>
           <el-button v-if="nextState(selected.status)" type="primary" @click="advance">{{ nextState(selected.status).label }}</el-button>
           <el-button v-if="canExpire(selected.status)" @click="expire">标记失效</el-button>
           <el-button v-if="selected.status === 'COMPLETED' && (selected.packageHoldingId || chosenHolding)" type="success" :loading="redeeming" @click="redeemAppointment">套餐扣次</el-button>
@@ -78,9 +80,11 @@ import { getStaffList } from '@/api/staff.js';
 import { getPackageHoldings, redeemPackage } from '@/api/package.js';
 import request from '@/api/index.js';
 import AppointmentForm from '@/components/AppointmentForm.vue';
+import AppointmentRescheduleForm from '@/components/AppointmentRescheduleForm.vue';
 import { CUSTOMER_TYPE_LABELS, SOURCE_CHANNEL_LABELS, UNLABELLED_TEXT } from '@/constants/p0Gap.js';
 const store = useUserStore(), router = useRouter(), transactions = useTransactionStore();
-const canEdit = computed(() => store.userRole !== 'STYLIST');
+const canEdit = computed(() => ['ADMIN', 'MANAGER'].includes(store.userRole));
+const rescheduleForm = ref(null);
 const formComponent = ref(null), weekStripRef = ref(null), loading = ref(false), redeeming = ref(false);
 const selected = ref(null), appointments = ref([]), people = ref([]), statusFilter = ref('');
 const detailHoldings = ref([]), chosenHolding = ref(null);
@@ -94,7 +98,12 @@ const addDays = (key, n) => { const d = new Date(`${key}T12:00:00Z`); d.setUTCDa
 const stripWidth = ref(0);
 const visibleDayCount = computed(() => Math.max(7, Math.min(14, Math.floor(Math.max(stripWidth.value - 86, 0) / 72) || 7)));
 const weekDays = computed(() => { const day = new Date(`${selectedDate.value}T12:00:00Z`).getUTCDay(); const monday = addDays(selectedDate.value, -(day || 7) + 1); return Array.from({length:visibleDayCount.value}, (_, i) => { const key = addDays(monday,i), date = new Date(`${key}T12:00:00Z`); return { key, weekday: ['日','一','二','三','四','五','六'][date.getUTCDay()], day: date.getUTCDate(), month: `${date.getUTCMonth()+1}月` }; }); });
-const hours = Array.from({length:16},(_, i)=>i+8);
+// Keep the usual compact day, expanding upward when a changed booking starts
+// before 08:00 so an accepted time never disappears above the calendar.
+const hours = computed(() => {
+  const start = Math.min(8, ...appointments.value.map(item => Math.floor(timeParts(item.appointmentTime) / 60)));
+  return Array.from({length:24-start}, (_, i) => i+start);
+});
 const statusOptions = [{code:'PENDING',label:'待确认',color:'amber'},{code:'CONFIRMED',label:'生效中',color:'blue'},{code:'ARRIVED',label:'已到店',color:'cyan'},{code:'IN_SERVICE',label:'服务中',color:'purple'},{code:'COMPLETED',label:'已完成',color:'green'},{code:'BILLED',label:'已开单',color:'gray'},{code:'EXPIRED',label:'已失效',color:'red'}];
 const normalized = status => ['CANCELLED','NO_SHOW'].includes(status) ? 'EXPIRED' : status;
 const statusCounts = computed(() => appointments.value.reduce((acc,item) => { const key=normalized(item.status); acc[key]=(acc[key]||0)+1; return acc; }, {}));
@@ -111,12 +120,15 @@ const statusClass = status => statusOptions.find(item => item.code === normalize
 const timeParts = value => { const parts = new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Shanghai'}).formatToParts(new Date(value)); return Number(parts.find(x=>x.type==='hour').value)*60+Number(parts.find(x=>x.type==='minute').value); };
 const showTime = value => new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Shanghai'}).format(new Date(value));
 const maskedPhone = value => value ? (value.length > 4 ? `•••• ${value.slice(-4)}` : value) : '未填写电话';
-const cardStyle = item => { const start=timeParts(item.appointmentTime), end=item.endTime ? timeParts(item.endTime) : start+60; return { '--card-start-minutes': Math.max(0,start-480), '--card-duration-minutes': Math.max(42,end-start) }; };
+const cardStyle = item => { const start=timeParts(item.appointmentTime), end=item.endTime ? timeParts(item.endTime) : start+60; return { '--card-start-minutes': Math.max(0,start-hours.value[0]*60), '--card-duration-minutes': Math.max(42,end-start) }; };
 async function load() { loading.value=true; try { appointments.value=await getAppointments({startDate:selectedDate.value,endDate:selectedDate.value}); } finally { loading.value=false; } }
 async function loadStaff() { if (canEdit.value) people.value=(await getStaffList({status:'ACTIVE'})).filter(p=>p.canPerformService); else { const me=await request({url:'/staff/me'}); people.value=me?[me]:[]; } }
 function selectDate(key) { selectedDate.value=key; load(); }
 function moveWeek(n) { selectDate(addDays(selectedDate.value,n)); }
 function openCreate() { formComponent.value?.open(new Date(`${selectedDate.value}T12:00:00`)); }
+const canReschedule = item => ['PENDING','CONFIRMED','ARRIVED'].includes(item.status) && !item.transactionId;
+function openReschedule() { const item = selected.value; selected.value = null; rescheduleForm.value?.open(item); }
+async function onRescheduled(item) { selectedDate.value = new Date(new Date(item.appointmentTime).getTime() + 8 * 3600000).toISOString().slice(0,10); await load(); }
 const flows = {PENDING:{code:'CONFIRMED',label:'确认预约'},CONFIRMED:{code:'ARRIVED',label:'标记已到店'},ARRIVED:{code:'IN_SERVICE',label:'开始服务'},IN_SERVICE:{code:'COMPLETED',label:'完成服务'}};
 const nextState = status => flows[status];
 const canExpire = status => ['PENDING','CONFIRMED','ARRIVED'].includes(status);
