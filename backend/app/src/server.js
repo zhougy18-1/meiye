@@ -27,6 +27,7 @@ import cardRoutes from './routes/cards.js';
 import voidLogRoutes from './routes/voidLogs.js';
 import bookingRoutes from './routes/booking.js';
 import packagesRoutes from './routes/packages.js';
+import memberInactivityRoutes from './routes/memberInactivity.js';
 import smsNotificationRoutes from './routes/smsNotifications.js';
 import memberMigrationRoutes from './routes/memberMigrations.js';
 import salaryRoutes from './routes/salaries.js';
@@ -188,7 +189,7 @@ fastify.addHook('onRequest', async (request, reply) => {
 });
 
 fastify.addHook('onSend', async (request, reply, payload) => {
-  return maskManagerPayload(request.user?.role, payload);
+  return maskManagerPayload(request.user?.role, payload, request.url, request.method);
 });
 
 // Persist an intent before running a mutation. If completion recording fails,
@@ -333,6 +334,7 @@ fastify.register(bookingRoutes, { prefix: '/api/public/booking' });
 
 // 次卡/套餐独立台账。路由内部执行鉴权，购买收入不会重复写入原收银流水。
 fastify.register(packagesRoutes, { prefix: '/api/packages' });
+fastify.register(memberInactivityRoutes, { prefix: '/api/packages' });
 
 // 短信发送台账和失败重试，仅店长/管理员可查看。
 fastify.register(smsNotificationRoutes, { prefix: '/api/sms-notifications' });

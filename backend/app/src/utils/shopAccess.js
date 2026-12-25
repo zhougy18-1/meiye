@@ -20,11 +20,13 @@ export function managerMayAccess(method, url) {
       /^\/api\/sms-notifications(?:\/.*)?$/,
       /^\/api\/salaries\/(?:config|monthly)$/,
       /^\/api\/packages\/(?:services|plans|holdings|service-records|summary)$/,
+      /^\/api\/packages\/inactivity(?:\/[^/]+)?$/,
     ].some(pattern => pattern.test(path));
   }
   if (method === 'POST') {
     return path === '/api/appointments' || path === '/api/members' || path === '/api/transactions' || /^\/api\/packages\/holdings\/[^/]+\/redeem$/.test(path);
   }
+  if (method === 'DELETE') return /^\/api\/appointments\/[^/]+$/.test(path);
   if (method === 'PATCH') {
     return /^\/api\/appointments\/[^/]+\/(?:status|schedule|services)$/.test(path) || path === '/api/users/password';
   }
@@ -95,7 +97,10 @@ export async function enforceShopAccess(request, reply, authenticate) {
   }
 }
 
-export function maskManagerPayload(role, payload) {
+export function maskManagerPayload(role, payload, url = '', method = '') {
+  // Full phone is deliberately released only after an authorized detail request.
+  const path = url.split('?')[0].replace(/\/+$/, '');
+  if (role === 'MANAGER' && method === 'GET' && /^\/api\/packages\/inactivity\/[a-zA-Z0-9_-]+$/.test(path)) return payload;
   if (!['MANAGER', 'CASHIER', 'STYLIST'].includes(role) || typeof payload !== 'string') return payload;
   if (!payload.startsWith('{') && !payload.startsWith('[')) return payload;
   try { return JSON.stringify(maskPhoneFields(JSON.parse(payload))); }
