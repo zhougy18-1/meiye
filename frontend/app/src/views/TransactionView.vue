@@ -203,7 +203,7 @@
         </div>
         <div class="receipt-member">
           <span>会员</span>
-          <strong>{{ selectedMember?.name || '散客' }}</strong>
+          <strong>{{ selectedMember?.name || form.customerName || '散客' }}</strong>
         </div>
 
         <div v-if="cartItems.length === 0" class="empty-cart">
@@ -529,6 +529,8 @@ onMounted(() => {
   if (appointmentData) {
     form.appointmentId = appointmentData.appointmentId;
     form.serviceIds = appointmentData.serviceIds;
+    form.staffId = appointmentData.assignedStaffId || null;
+    form.customerName = appointmentData.customerName || null;
     if (appointmentData.memberId) {
       handleMemberSelect({
         id: appointmentData.memberId,
@@ -539,7 +541,7 @@ onMounted(() => {
     }
   }
 
-  fetchServices().then(() => {
+  fetchServices(appointmentData?.serviceIds || []).then(() => {
     if (!appointmentData && form.serviceIds.length === 0) {
       const defaultService = serviceList.value.find(s => s.sortOrder === 0 && s.status === 'AVAILABLE');
       if (defaultService) {
@@ -558,8 +560,12 @@ onMounted(() => {
 });
 
 // --- API 调用 ---
-const fetchServices = async () => {
-  serviceList.value = await getServiceList({ status: 'AVAILABLE' });
+const fetchServices = async (appointmentServiceIds = []) => {
+  const required = new Set(appointmentServiceIds);
+  // A performed appointment item may be taken off sale before checkout. Keep
+  // its actual line in the receipt instead of displaying less than we charge.
+  const services = await getServiceList(required.size ? {} : { status: 'AVAILABLE' });
+  serviceList.value = services.filter(service => service.status === 'AVAILABLE' || required.has(service.id));
 };
 const fetchStaff = async () => {
   allStaff.value = await getStaffList({ status: 'ACTIVE' });

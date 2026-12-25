@@ -26,7 +26,7 @@ export function managerMayAccess(method, url) {
     return path === '/api/appointments' || path === '/api/members' || path === '/api/transactions' || /^\/api\/packages\/holdings\/[^/]+\/redeem$/.test(path);
   }
   if (method === 'PATCH') {
-    return /^\/api\/appointments\/[^/]+\/(?:status|schedule)$/.test(path) || path === '/api/users/password';
+    return /^\/api\/appointments\/[^/]+\/(?:status|schedule|services)$/.test(path) || path === '/api/users/password';
   }
   return false;
 }
