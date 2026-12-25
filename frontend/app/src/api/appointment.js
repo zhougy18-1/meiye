@@ -43,3 +43,11 @@ export const updateAppointmentStatus = (id, status) => {
     data: { status },
   });
 };
+
+export const updateAppointmentSchedule = (id, data) => request({
+  url: `/appointments/${id}/schedule`, method: 'patch', data,
+});
+
+export const appendAppointmentServices = (id, data) => request({
+  url: `/appointments/${id}/services`, method: 'patch', data,
+});

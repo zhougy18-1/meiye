@@ -1,4 +1,4 @@
-import { phoneSchema, genderEnum, memberStatusEnum } from './common.js';
+import { phoneSchema, genderEnum, memberStatusEnum, paymentMethodEnum } from './common.js';
 
 export const createMemberSchema = {
   body: {
@@ -10,8 +10,18 @@ export const createMemberSchema = {
       gender: { type: 'string', enum: genderEnum },
       birthday: { type: ['string', 'null'], format: 'date' },
       smsNotificationEnabled: { type: 'boolean' },
+      cardTypeId: { type: 'string', minLength: 1, maxLength: 191 },
+      requestKey: { type: 'string', minLength: 1, maxLength: 128 },
+      quotedPrice: { type: 'string', pattern: '^\\d{1,8}(\\.\\d{1,2})?$' },
+      paymentMethod: { type: 'string', enum: paymentMethodEnum.filter(method => method !== 'MEMBER_CARD') },
+      staffId: { type: ['string', 'null'], minLength: 1, maxLength: 191 },
       notes: { type: ['string', 'null'], maxLength: 500 }
     },
+    allOf: [{
+      if: { required: ['cardTypeId'] },
+      then: { required: ['requestKey', 'paymentMethod', 'quotedPrice'] },
+      else: { not: { anyOf: [{ required: ['requestKey'] }, { required: ['paymentMethod'] }, { required: ['staffId'] }, { required: ['quotedPrice'] }] } }
+    }],
     additionalProperties: false
   }
 };

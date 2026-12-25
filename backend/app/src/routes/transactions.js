@@ -14,6 +14,7 @@ import { shopTodayRange, shopDayRange } from '../utils/shopTime.js';
 import { dispatchSmsSoon, queueTransactionSms } from '../services/sms.js';
 import { transactionSearchWhere } from '../utils/shopAccess.js';
 import { createHash } from 'node:crypto';
+import { getAppointmentSettlement } from '../services/appointmentSettlement.js';
 
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
   ? Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])])) : value;
@@ -51,16 +52,26 @@ async function finishCheckout(tx, request, transactionId) {
     actorId: request.user.id, actorName: request.user.username, actorRole: request.user.role,
     method: 'POST', path: 'business:checkout', statusCode: 200, targetType: 'transaction', targetId: transactionId,
     ...(usedCards.length && { beforeState: { cards: usedCards.map(card => ({ cardId: card.cardId, balance: new Decimal(card.balanceBefore).toFixed(2) })) } }),
-    afterState: { memberId: sale.memberId, paymentMethod: sale.paymentMethod, totalAmount: sale.totalAmount.toString(), actualPaidAmount: sale.actualPaidAmount.toString(), cards: usedCards.map(card => ({ cardId: card.cardId, balance: new Decimal(card.balanceAfter).toFixed(2) })) }, completedAt: new Date(),
+    afterState: { memberId: sale.memberId, paymentMethod: sale.paymentMethod, totalAmount: sale.totalAmount.toString(), actualPaidAmount: sale.actualPaidAmount.toString(), cards: usedCards.map(card => ({ cardId: card.cardId, balance: new Decimal(card.balanceAfter).toFixed(2) })),
+      ...(request.body.appointmentId && { appointmentId: request.body.appointmentId, serviceIds: [...request.body.serviceIds], staffId: sale.staffId }) }, completedAt: new Date(),
   } });
 }
 async function lockCheckoutAppointment(tx, request) {
   const id = request.body.appointmentId;
   if (!id) return;
   await tx.$queryRaw`SELECT id FROM Appointment WHERE id = ${id} FOR UPDATE`;
-  const appointment = await tx.appointment.findUnique({ where: { id } });
+  const appointment = await tx.appointment.findUnique({ where: { id }, include: { services: { select: { id: true } } } });
   if (!appointment || appointment.status !== 'COMPLETED' || appointment.transactionId || (appointment.memberId || null) !== (request.body.memberId || null)) {
     const error = new Error('预约未完成、已开单或客户不匹配，请刷新后核对'); error.statusCode = 409; throw error;
+  }
+  const settlement = await getAppointmentSettlement(tx, appointment);
+  const submitted = request.body.serviceIds;
+  if (submitted.length !== new Set(submitted).size || submitted.length !== settlement.pendingServiceIds.length
+    || submitted.some(serviceId => !settlement.pendingServiceIds.includes(serviceId))) {
+    const error = new Error('预约项目已变化或部分项目已扣次，请按全部待结算项目重新开单，不能漏项或重复收费'); error.statusCode = 409; throw error;
+  }
+  if (appointment.assignedStaffId && appointment.assignedStaffId !== request.body.staffId) {
+    const error = new Error('收银美容师必须与预约一致，请刷新后核对'); error.statusCode = 409; throw error;
   }
 }
 

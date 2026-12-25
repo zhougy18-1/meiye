@@ -5,6 +5,51 @@ import { P0_GAP_POLICIES } from '../config/p0GapPolicies.js';
 const nullableEnum = values => ({ type: ['string', 'null'], enum: [...values, null] });
 const appointmentStatusEnum = ['PENDING', 'CONFIRMED', 'ARRIVED', 'IN_SERVICE', 'COMPLETED', 'BILLED', 'EXPIRED', 'CANCELLED', 'NO_SHOW'];
 
+const scheduleProperties = {
+  appointmentTime: { type: 'string', format: 'date-time' },
+  endTime: { type: 'string', format: 'date-time' },
+  assignedStaffId: { type: ['string', 'null'], minLength: 1, maxLength: 191 },
+};
+export const updateAppointmentScheduleSchema = {
+  body: {
+    type: 'object', required: ['appointmentTime', 'endTime', 'assignedStaffId', 'expectedSchedule'],
+    properties: {
+      ...scheduleProperties,
+      expectedSchedule: {
+        type: 'object', required: ['appointmentTime', 'endTime', 'assignedStaffId', 'status'],
+        properties: {
+          ...scheduleProperties,
+          endTime: { type: ['string', 'null'], format: 'date-time' },
+          status: { type: 'string', enum: appointmentStatusEnum },
+        },
+        additionalProperties: false,
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+export const appendAppointmentServicesSchema = {
+  body: {
+    type: 'object', required: ['serviceIds', 'additionalMinutes', 'expectedAppointment'],
+    properties: {
+      serviceIds: { type: 'array', minItems: 1, maxItems: 20, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 191 } },
+      additionalMinutes: { type: 'integer', minimum: 1, maximum: 1440 },
+      expectedAppointment: {
+        type: 'object', required: ['appointmentTime', 'endTime', 'assignedStaffId', 'status', 'serviceIds'],
+        properties: {
+          ...scheduleProperties,
+          endTime: { type: ['string', 'null'], format: 'date-time' },
+          status: { type: 'string', enum: appointmentStatusEnum },
+          serviceIds: { type: 'array', minItems: 1, maxItems: 20, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 191 } },
+        },
+        additionalProperties: false,
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
 export const createAppointmentSchema = {
   body: {
     type: 'object',

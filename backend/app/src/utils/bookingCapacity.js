@@ -79,13 +79,14 @@ export async function computeDailyCapacity(date, db = prisma) {
 
 // 同床位同时段（±1h 窗口，与既有「同手机号 ±1h」「同员工 ±1h」冲突检测一致）不可重复占用。
 // bedId 为空（公开预约留空由店长补录）时不参与冲突判断。
-export async function assertNoBedConflict(db, bedId, timeRange) {
+export async function assertNoBedConflict(db, bedId, timeRange, excludeAppointmentId = null) {
   if (bedId == null || bedId === '') return;
   if (!P0_GAP_POLICIES.BEDS.includes(bedId)) {
     throw new BedConflictError('床位编码无效', 400);
   }
   const conflict = await db.appointment.findFirst({
     where: {
+      ...(excludeAppointmentId && { id: { not: excludeAppointmentId } }),
       bedId,
       appointmentTime: { gte: timeRange.start, lte: timeRange.end },
       status: { in: P0_GAP_POLICIES.APPOINTMENT_ACTIVE_STATUSES },

@@ -10,6 +10,7 @@ import { applyAuth } from '../utils/applyAuth.js';
 import { queueTransactionSms, dispatchSmsSoon } from '../services/sms.js';
 import { memberSearchWhere } from '../utils/shopAccess.js';
 import { memberAudit, memberState, cardState } from '../services/memberAudit.js';
+import { enrollMemberWithCard } from '../services/memberEnrollment.js';
 import {
   createMemberSchema,
   updateMemberSchema,
@@ -25,6 +26,11 @@ export default async function (fastify, opts) {
 
   // 创建新会员 - JSON Schema 验证
   fastify.post('/', { schema: createMemberSchema }, async (request, reply) => {
+      if (request.body.cardTypeId) {
+        const result = await enrollMemberWithCard(prisma, request);
+        if (!result.replayed) dispatchSmsSoon(result.smsNotificationId, request.log);
+        return result.member;
+      }
       const { name, phone, gender, birthday, notes, smsNotificationEnabled = false } = request.body;
       
       // 手机号唯一性校验（除了占位符 00000000000）

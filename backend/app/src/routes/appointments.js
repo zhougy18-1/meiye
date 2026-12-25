@@ -5,6 +5,8 @@ import { generateUniqueId } from '../utils/id.js';
 import {
   createAppointmentSchema,
   updateAppointmentStatusSchema,
+  updateAppointmentScheduleSchema,
+  appendAppointmentServicesSchema,
   appointmentsQuerySchema,
   capacityQuerySchema,
 } from '../schemas/appointments.js';
@@ -15,6 +17,9 @@ import { reserveStaff, SchedulingError } from '../services/appointmentScheduling
 import { processMockOutbox } from '../services/wechatMockOutbox.js';
 import { appointmentRequestHash, appointmentReplay } from '../services/appointmentRequest.js';
 import { writeBusinessAudit } from '../services/auditBusiness.js';
+import { rescheduleAppointment } from '../services/appointmentReschedule.js';
+import { appendAppointmentServices } from '../services/appointmentAppend.js';
+import { getAppointmentSettlements } from '../services/appointmentSettlement.js';
 
 export default async function (fastify, opts) {
   applyAuth(fastify, opts);
@@ -140,7 +145,7 @@ export default async function (fastify, opts) {
       }
       return newAppointment;
       } catch (error) {
-        if (error.code === 'P2002' && await replay()) return;
+        if (error.code === 'P2002' && await replay()) return reply;
         if (error instanceof BedConflictError) return reply.code(error.statusCode).send({ message: error.message });
         if (error instanceof SchedulingError) return reply.code(error.statusCode).send({ message: error.message });
         throw error;
@@ -173,8 +178,33 @@ export default async function (fastify, opts) {
         },
         orderBy: { appointmentTime: 'asc' },
       });
-      return appointments;
+      const settlements = await getAppointmentSettlements(prisma, appointments);
+      return appointments.map(appointment => ({ ...appointment, settlement: settlements.get(appointment.id) }));
 
+  });
+
+  fastify.patch('/:id/schedule', {
+    onRequest: [fastify.hasRole(['ADMIN', 'MANAGER'])], schema: updateAppointmentScheduleSchema,
+  }, async (request, reply) => {
+    try {
+      return await rescheduleAppointment(prisma, request.params.id, request.body, request.user);
+    } catch (error) {
+      if (error instanceof SchedulingError || error instanceof BedConflictError) return reply.code(error.statusCode).send({ message: error.message });
+      if (error.code === 'P2034') return reply.code(409).send({ message: '预约同时被修改，请刷新后重试' });
+      throw error;
+    }
+  });
+
+  fastify.patch('/:id/services', {
+    onRequest: [fastify.hasRole(['ADMIN', 'MANAGER'])], schema: appendAppointmentServicesSchema,
+  }, async (request, reply) => {
+    try {
+      return await appendAppointmentServices(prisma, request.params.id, request.body, request.user);
+    } catch (error) {
+      if (error instanceof SchedulingError) return reply.code(error.statusCode).send({ message: error.message });
+      if (error.code === 'P2034') return reply.code(409).send({ message: '预约同时被修改，请刷新后重新追加' });
+      throw error;
+    }
   });
 
   fastify.patch('/:id/status', { schema: updateAppointmentStatusSchema }, async (request, reply) => {
