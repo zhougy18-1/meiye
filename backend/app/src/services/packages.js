@@ -10,6 +10,9 @@ export class PackageError extends Error {
   }
 }
 
+// Only definitive validation failures are safe to unlock after the transaction rolls back.
+const redeemRejected = (message, statusCode = 409) => Object.assign(new PackageError(message, statusCode), { code: 'REDEEM_REJECTED' });
+
 const includeHolding = {
   member: { select: { id: true, name: true, phone: true } },
   plan: { include: { service: { select: { id: true, name: true } } } },
@@ -118,27 +121,27 @@ export function createPackageService(db) {
             return { holding: await getHolding(holdingId, tx), usage: raced };
           }
           const holding = await getHolding(holdingId, tx);
-          if (!holding) throw new PackageError('次卡不存在', 404);
+          if (!holding) throw redeemRejected('次卡不存在', 404);
           const staff = input.staffId && await tx.staff.findUnique({ where: { id: input.staffId } });
-          if (!staff || staff.status !== 'ACTIVE' || !staff.canPerformService) throw new PackageError('请选择在职美容师', 400);
+          if (!staff || staff.status !== 'ACTIVE' || !staff.canPerformService) throw redeemRejected('请选择在职美容师', 400);
           let appointment;
           if (input.appointmentId) {
             await tx.$queryRaw`SELECT id FROM Appointment WHERE id = ${input.appointmentId} FOR UPDATE`;
             appointment = await tx.appointment.findUnique({ where: { id: input.appointmentId }, include: { services: { select: { id: true } } } });
             if (!appointment || appointment.deletedAt || appointment.status !== 'COMPLETED' || appointment.transactionId || appointment.memberId !== holding.memberId || appointment.assignedStaffId !== staff.id || !appointment.services.some(item => item.id === holding.plan.serviceId)) {
-              throw new PackageError('预约未完成，或客户、项目、美容师与套餐不匹配', 409);
+              throw redeemRejected('预约未完成，或客户、项目、美容师与套餐不匹配', 409);
             }
             const settlement = await getAppointmentSettlement(tx, appointment);
-            if (!settlement.pendingServiceIds.includes(holding.plan.serviceId)) throw new PackageError('该预约项目已结算，不能重复扣次', 409);
+            if (!settlement.pendingServiceIds.includes(holding.plan.serviceId)) throw redeemRejected('该预约项目已结算，不能重复扣次', 409);
           }
           const now = new Date();
-          if (holding.status !== 'ACTIVE') throw new PackageError('次卡已暂停，不能扣次');
-          if (holding.expiresAt && holding.expiresAt <= now) throw new PackageError('次卡已过期，不能扣次');
-          if (!holding.plan.active || holding.plan.serviceId == null) throw new PackageError('套餐已停用，不能扣次');
+          if (holding.status !== 'ACTIVE') throw redeemRejected('次卡已暂停，不能扣次');
+          if (holding.expiresAt && holding.expiresAt <= now) throw redeemRejected('次卡已过期，不能扣次');
+          if (!holding.plan.active || holding.plan.serviceId == null) throw redeemRejected('套餐已停用，不能扣次');
           const service = await tx.service.findUnique({ where: { id: holding.plan.serviceId } });
-          if (!service || service.status !== 'AVAILABLE') throw new PackageError('护理项目已下架，不能扣次');
+          if (!service || service.status !== 'AVAILABLE') throw redeemRejected('护理项目已下架，不能扣次');
           if (holding.member && (await tx.member.findUnique({ where: { id: holding.memberId } }))?.status !== 'ACTIVE') {
-            throw new PackageError('顾客已停用，不能扣次');
+            throw redeemRejected('顾客已停用，不能扣次');
           }
           // Claim the request before touching the balance: concurrent retries wait
           // on the unique key and can replay the committed result even at zero balance.
@@ -152,7 +155,7 @@ export function createPackageService(db) {
               OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
             data: { remainingUses: { decrement: quantity } },
           });
-          if (changed.count !== 1) throw new PackageError('剩余次数不足或状态已变化，请刷新后重试');
+          if (changed.count !== 1) throw redeemRejected('剩余次数不足或状态已变化，请刷新后重试');
           const updatedHolding = await tx.packageHolding.findUnique({ where: { id: holdingId }, select: { remainingUses: true } });
           const completedUsage = await tx.packageUsage.update({ where: { id: usage.id }, data: { remainingAfter: updatedHolding.remainingUses } });
           const settlement = appointment ? await getAppointmentSettlement(tx, appointment) : null;

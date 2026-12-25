@@ -28,7 +28,7 @@ export default async function packagesRoutes(fastify, opts) {
   const handle = action => async (request, reply) => {
     try { return await action(request, reply); }
     catch (error) {
-      if (error instanceof PackageError) return reply.code(error.statusCode).send({ message: error.message });
+      if (error instanceof PackageError) return reply.code(error.statusCode).send({ message: error.message, ...(error.code === 'REDEEM_REJECTED' && { code: error.code }) });
       throw error;
     }
   };

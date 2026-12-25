@@ -75,6 +75,8 @@ test('multi-use redemption is idempotent, visible, counted in salary, and revers
   assert.equal(results[0].usage.id, results[1].usage.id); assert.equal(results[0].usage.quantity, 3);
   assert.equal(results[0].holding.remainingUses, 7);
   await assert.rejects(service.redeem(old.id, { ...input, quantity: 2 }, actor), /请求编号/);
+  const mismatch = await call(`/packages/holdings/${old.id}/redeem`, 'POST', { ...input, quantity: 2 });
+  assert.equal(mismatch.statusCode, 409); assert.equal(mismatch.json().code, undefined);
   const records = await call('/packages/service-records'); const record = records.json().find(row => row.id === results[0].usage.id);
   assert.equal(record.quantity, 3); assert.equal(record.holding.serviceNameSnapshot, '虚构护理0');
   const month = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 7);
@@ -91,6 +93,9 @@ test('quantity validation and concurrent different requests cannot overdraw', as
   for (const quantity of [0, -1, 1.2, '2', 2147483648]) await assert.rejects(service.redeem(old.id, { requestKey: `${key}-bad-${quantity}`, staffId: ids.staff, quantity }, actor), /正整数/);
   for (const quantity of [0, -1, 1.2]) assert.equal((await call(`/packages/holdings/${old.id}/redeem`, 'POST', { requestKey: `${key}-http-bad`, staffId: ids.staff, quantity })).statusCode, 400);
   await assert.rejects(service.redeem(old.id, { requestKey: `${key}-over`, staffId: ids.staff, quantity: 11 }, actor), /剩余次数/);
+  const insufficient = await call(`/packages/holdings/${old.id}/redeem`, 'POST', { requestKey: `${key}-http-over`, staffId: ids.staff, quantity: 11 });
+  assert.equal(insufficient.statusCode, 409); assert.equal(insufficient.json().code, 'REDEEM_REJECTED');
+  assert.equal(await db.packageUsage.count({ where: { requestKey: `${key}-http-over` } }), 0);
   const calls = await Promise.allSettled([0, 1, 2].map(n => service.redeem(old.id, { requestKey: `${key}-parallel-${n}`, staffId: ids.staff, quantity: 4 }, actor)));
   assert.equal(calls.filter(row => row.status === 'fulfilled').length, 2); assert.equal(calls.filter(row => row.status === 'rejected').length, 1);
   assert.equal((await db.packageHolding.findUnique({ where: { id: old.id } })).remainingUses, 2);
