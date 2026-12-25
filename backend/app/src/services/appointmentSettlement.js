@@ -8,7 +8,7 @@ export async function getAppointmentSettlements(db, appointments) {
   const [usages, transactions] = await Promise.all([
     db.packageUsage.findMany({
       where: { appointmentId: { in: ids }, reversedAt: null },
-      select: { appointmentId: true, holding: { select: { memberId: true, plan: { select: { serviceId: true } } } } },
+      select: { appointmentId: true, holding: { select: { memberId: true, serviceIdSnapshot: true, plan: { select: { serviceId: true } } } } },
     }),
     transactionIds.length ? db.transaction.findMany({
       where: { id: { in: transactionIds }, transactionType: 'NORMAL', isPending: false },
@@ -25,7 +25,7 @@ export async function getAppointmentSettlements(db, appointments) {
     const allowed = new Set(serviceIds);
     const packageIds = new Set((byAppointment.get(appointment.id) || [])
       .filter(usage => usage.holding.memberId === appointment.memberId)
-      .map(usage => usage.holding.plan.serviceId).filter(id => allowed.has(id)));
+      .map(usage => (usage.holding.serviceIdSnapshot || usage.holding.plan.serviceId)).filter(id => allowed.has(id)));
     const checkout = byTransaction.get(appointment.transactionId);
     const cashIds = checkout && (checkout.memberId || null) === (appointment.memberId || null)
       ? checkout.items.filter(item => item.quantity > 0 && allowed.has(item.serviceId)).map(item => item.serviceId) : [];

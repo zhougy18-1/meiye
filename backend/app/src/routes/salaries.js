@@ -1,4 +1,5 @@
 import Decimal from 'decimal.js';
+import { holdingServiceId } from '../services/packageSnapshot.js';
 import prisma from '../db/prisma.js';
 import { shopDayRange, shopMonthKey } from '../utils/shopTime.js';
 
@@ -78,14 +79,14 @@ export default async function salaryRoutes(fastify) {
     const commissionMap = new Map(commissions.map(item => [item.serviceId, new Decimal(item.commissionAmount)]));
     return { month, data: staff.map(person => {
       const recharge = transactions.filter(t => t.staffId === person.id).reduce((sum, t) => sum.plus(t.actualPaidAmount), new Decimal(0));
-      const rows = usages.filter(u => u.staffId === person.id).map(u => ({ serviceId: u.holding.plan.service.id, serviceName: u.holding.plan.service.name, amount: commissionMap.get(u.holding.plan.service.id) || new Decimal(0) }));
+      const rows = usages.filter(u => u.staffId === person.id).map(u => ({ serviceId: holdingServiceId(u.holding), serviceName: u.holding.serviceNameSnapshot || u.holding.plan.service.name, quantity: u.quantity ?? 1, amount: (commissionMap.get(holdingServiceId(u.holding)) || new Decimal(0)).mul(u.quantity ?? 1) }));
       const packageCommission = rows.reduce((sum, row) => sum.plus(row.amount), new Decimal(0));
       const tier = chooseTier(tiers, recharge);
       const rechargeCommission = tier ? recharge.mul(tier.commissionRate) : new Decimal(0);
       const fullAttendance = attendance.find(item => item.staffId === person.id)?.fullAttendance === true;
       const fullAttendanceBonus = fullAttendance ? new Decimal(systemConfig?.fullAttendanceBonus || 0) : new Decimal(0);
       const totalSalary = new Decimal(tier?.baseSalary || 0).plus(rechargeCommission).plus(packageCommission).plus(fullAttendanceBonus);
-      return { staffId: person.id, staffName: person.name, position: person.position, rechargeTotal: money(recharge), tier: tier ? { id: tier.id, name: tier.name, baseSalary: money(tier.baseSalary), commissionRate: rate(tier.commissionRate) } : null, rechargeCommission: money(rechargeCommission), packageCommission: money(packageCommission), fullAttendance, fullAttendanceBonus: money(fullAttendanceBonus), totalSalary: money(totalSalary), packageDetails: Object.values(rows.reduce((acc, row) => { const key = row.serviceId; acc[key] ||= { serviceId: key, serviceName: row.serviceName, count: 0, amount: new Decimal(0) }; acc[key].count++; acc[key].amount = acc[key].amount.plus(row.amount); return acc; }, {})).map(row => ({ ...row, amount: money(row.amount) })) };
+      return { staffId: person.id, staffName: person.name, position: person.position, rechargeTotal: money(recharge), tier: tier ? { id: tier.id, name: tier.name, baseSalary: money(tier.baseSalary), commissionRate: rate(tier.commissionRate) } : null, rechargeCommission: money(rechargeCommission), packageCommission: money(packageCommission), fullAttendance, fullAttendanceBonus: money(fullAttendanceBonus), totalSalary: money(totalSalary), packageDetails: Object.values(rows.reduce((acc, row) => { const key = row.serviceId; acc[key] ||= { serviceId: key, serviceName: row.serviceName, count: 0, amount: new Decimal(0) }; acc[key].count += row.quantity; acc[key].amount = acc[key].amount.plus(row.amount); return acc; }, {})).map(row => ({ ...row, amount: money(row.amount) })) };
     }) };
   });
 }

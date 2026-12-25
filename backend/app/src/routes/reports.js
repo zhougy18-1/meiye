@@ -37,7 +37,7 @@ async function queryPackageMetricRows(start, end) {
         [PACKAGE_TIME.redeemedUsesField]: { gte: start, lte: end },
         ...(PACKAGE_TIME.redeemedUsesExcludeReversed ? { reversedAt: null } : {}),
       },
-      select: { [PACKAGE_TIME.redeemedUsesField]: true },
+      select: { [PACKAGE_TIME.redeemedUsesField]: true, quantity: true },
     }),
   ]);
   return { holdings, refunds, usages };
@@ -50,7 +50,7 @@ function sumPackageMetrics({ holdings, refunds, usages }) {
   return {
     packageRevenue: revenue.toFixed(2),
     packageRefund: refund.toFixed(2),
-    redeemedUses: usages.length,
+    redeemedUses: usages.reduce((sum, row) => sum + (row.quantity ?? 1), 0),
   };
 }
 

@@ -171,11 +171,13 @@ export function createMemberMigrationService(db) {
         for (const row of snapshot.courses) {
           const configured = mappings.projectMappings?.[row.project];
           const mapping = typeof configured === 'string' ? { planId: configured, expiresAt: null } : configured;
+          if (mapping?.planId) await tx.$queryRaw`SELECT id FROM PackagePlan WHERE id = ${mapping.planId} FOR UPDATE`;
           const plan = mapping?.planId ? await tx.packagePlan.findUnique({ where: { id: mapping.planId }, include: { service: true } }) : null;
           if (!plan || !plan.active) throw new MemberMigrationError(`护理项目“${row.project}”的套餐映射已失效`, 409);
           const totalUses = Math.max(row.purchased ?? row.remaining, row.remaining);
           await tx.packageHolding.create({ data: {
             memberId: memberIds.get(row.externalId), planId: plan.id, planName: `${plan.name}（期初）`, totalUses,
+            serviceIdSnapshot: plan.serviceId, serviceNameSnapshot: plan.service.name, planActiveSnapshot: plan.active,
             remainingUses: row.remaining, paidAmount: '0.00', paymentMethod: 'OTHER', status: row.remaining > 0 ? 'ACTIVE' : 'DEPLETED',
             purchasedAt: batch.cutoffAt, expiresAt: mapping.expiresAt ? new Date(mapping.expiresAt) : null,
             createdBy: actor.id, createdByName: actor.username, requestKey: `opening-${id}-${row.externalId}-${row.row}`,

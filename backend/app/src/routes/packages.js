@@ -23,7 +23,7 @@ export default async function packagesRoutes(fastify, opts) {
     if (!['ADMIN', 'MANAGER'].includes(request.user?.role)) return reply.code(403).send({ message: '仅店长或管理员可以执行此操作' });
   };
   const ownerOnly = async (request, reply) => {
-    if (request.user?.role !== 'ADMIN') return reply.code(403).send({ message: '退款和作废仅限老板操作' });
+    if (request.user?.role !== 'ADMIN') return reply.code(403).send({ message: '此操作仅限老板执行' });
   };
   const handle = action => async (request, reply) => {
     try { return await action(request, reply); }
@@ -51,6 +51,35 @@ export default async function packagesRoutes(fastify, opts) {
       return plan;
     });
   }));
+
+  fastify.patch('/plans/:id', { preHandler: ownerOnly, schema: { params, body: body({
+    name: { type: 'string', minLength: 1, maxLength: 100 }, serviceId: id,
+    totalUses: { type: 'integer', minimum: 1, maximum: 1000 }, price: money,
+    active: { type: 'boolean' }, expectedRevision: { type: 'integer', minimum: 1 },
+  }) } }, handle(async request => {
+    const input = request.body;
+    if (!input.name.trim() || !new Decimal(input.price).greaterThan(0)) throw new PackageError('套餐名称不能为空，价格必须大于 0', 400);
+    return db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM PackagePlan WHERE id = ${request.params.id} FOR UPDATE`;
+      const before = await tx.packagePlan.findUnique({ where: { id: request.params.id }, include: { service: true } });
+      if (!before) throw new PackageError('套餐模板不存在', 404);
+      if (before.revision !== input.expectedRevision) throw new PackageError('套餐模板已被修改，请刷新后重试', 409);
+      const service = await tx.service.findUnique({ where: { id: input.serviceId } });
+      // An existing retired project can be retained while editing other fields.
+      if (!service || (input.serviceId !== before.serviceId && service.status !== 'AVAILABLE')) throw new PackageError('请选择可用的护理项目', 400);
+      // Cover legacy/directly imported holdings too; acquire the same plan lock as purchase.
+      await tx.packageHolding.updateMany({ where: { planId: before.id, serviceIdSnapshot: null }, data: {
+        serviceIdSnapshot: before.serviceId, serviceNameSnapshot: before.service.name, planActiveSnapshot: before.active,
+      } });
+      const after = await tx.packagePlan.update({ where: { id: before.id }, data: {
+        name: input.name.trim(), serviceId: input.serviceId, totalUses: input.totalUses,
+        price: new Decimal(input.price).toFixed(2), active: input.active, revision: { increment: 1 },
+      }, include: { service: true } });
+      const snapshot = row => ({ name: row.name, serviceId: row.serviceId, serviceName: row.service.name, totalUses: row.totalUses, price: row.price.toString(), active: row.active, validDays: row.validDays, revision: row.revision });
+      await writeBusinessAudit(tx, request.user, { action: 'package-plan-edit', targetType: 'packagePlan', targetId: before.id, method: 'PATCH', before: snapshot(before), after: snapshot(after) });
+      return after;
+    });
+  }));
   fastify.delete('/plans/:id', { preHandler: ownerOnly, schema: { params } }, handle(async request => {
     return db.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM PackagePlan WHERE id = ${request.params.id} FOR UPDATE`;
@@ -76,13 +105,13 @@ export default async function packagesRoutes(fastify, opts) {
     const day = date ? shopDayRange(date, date) : null;
     return db.packageUsage.findMany({
       where: { ...(staffId ? { staffId } : {}), ...(day ? { usedAt: { gte: day.start, lte: day.end } } : {}) },
-      include: { holding: { select: { planName: true, member: { select: { id: true, name: true } }, plan: { select: { service: { select: { name: true } } } } } } },
+      include: { holding: { select: { planName: true, serviceIdSnapshot: true, serviceNameSnapshot: true, member: { select: { id: true, name: true } }, plan: { select: { service: { select: { name: true } } } } } } },
       orderBy: { usedAt: 'desc' }, take: 500,
     });
   });
   fastify.post('/holdings', { preHandler: manager, schema: { body: body({ memberId: id, planId: id, paidAmount: money,
     paymentMethod: { type: 'string', enum: paymentMethods }, requestKey }) } }, handle(request => service.purchase(request.body, request.user)));
-  fastify.post('/holdings/:id/redeem', { schema: { params, body: body({ requestKey, staffId: id, appointmentId: id, note: { type: 'string', maxLength: 500 } }, ['requestKey', 'staffId']) } },
+  fastify.post('/holdings/:id/redeem', { schema: { params, body: body({ requestKey, staffId: id, quantity: { type: 'integer', minimum: 1, maximum: 2147483647 }, appointmentId: id, note: { type: 'string', maxLength: 500 } }, ['requestKey', 'staffId']) } },
     handle(request => service.redeem(request.params.id, request.body, request.user)));
   fastify.post('/usages/:id/reverse', { preHandler: manager, schema: { params, body: body({ reason: { type: 'string', minLength: 1, maxLength: 500 } }) } },
     handle(request => {
