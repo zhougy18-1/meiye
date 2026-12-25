@@ -43,6 +43,7 @@ export async function computeDailyCapacity(date, db = prisma) {
   const slots = buildSlotGrid();
   const rows = await db.appointment.findMany({
     where: {
+      deletedAt: null,
       appointmentTime: { gte: start, lte: end },
       status: { in: P0_GAP_POLICIES.APPOINTMENT_ACTIVE_STATUSES },
       bedId: { not: null },
@@ -86,6 +87,7 @@ export async function assertNoBedConflict(db, bedId, timeRange, excludeAppointme
   }
   const conflict = await db.appointment.findFirst({
     where: {
+      deletedAt: null,
       ...(excludeAppointmentId && { id: { not: excludeAppointmentId } }),
       bedId,
       appointmentTime: { gte: timeRange.start, lte: timeRange.end },

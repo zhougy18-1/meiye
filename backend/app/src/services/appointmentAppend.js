@@ -30,7 +30,7 @@ export async function appendAppointmentServices(db, id, body, actor) {
   return db.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM Appointment WHERE id = ${id} FOR UPDATE`;
     const current = await tx.appointment.findUnique({ where: { id }, include: details });
-    if (!current) throw new SchedulingError('预约不存在', 404);
+    if (!current || current.deletedAt) throw new SchedulingError('预约不存在或已删除', 404);
     if (!editable.has(current.status) || current.transactionId) throw new SchedulingError('仅未结束的预约可追加项目，已完成、已开单或已取消的预约不能追加');
     const before = state(current);
     // Retry an already applied absolute result without appending a second time
@@ -44,7 +44,7 @@ export async function appendAppointmentServices(db, id, body, actor) {
       // Include the extended interval; checking just the old start-time window
       // would miss a later bed booking. Legacy end times retain the one-hour rule.
       const conflict = await tx.appointment.findFirst({ where: {
-        id: { not: id }, bedId: current.bedId, status: { in: occupyingStatuses }, appointmentTime: { lt: end },
+        id: { not: id }, deletedAt: null, bedId: current.bedId, status: { in: occupyingStatuses }, appointmentTime: { lt: end },
         OR: [{ endTime: { gt: start } }, { endTime: null, appointmentTime: { gt: new Date(start.getTime() - 3600000) } }],
       }, select: { id: true } });
       if (conflict) throw new SchedulingError('追加后的时段与该床位其他预约冲突，请先协调安排');

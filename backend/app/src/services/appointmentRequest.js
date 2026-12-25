@@ -12,5 +12,5 @@ export async function appointmentReplay(db, requestKey, actorId, requestHash) {
   if (previous.actorId !== actorId || previous.requestHash !== requestHash) return { conflict: true };
   if (!previous.appointmentId) return { conflict: true };
   const appointment = await db.appointment.findUnique({ where: { id: previous.appointmentId }, include: { member: true, staff: true, services: true } });
-  return appointment ? { appointment } : { conflict: true };
+  return appointment && !appointment.deletedAt ? { appointment } : { conflict: true };
 }
