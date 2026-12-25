@@ -5,7 +5,8 @@
     <el-table class="records-table" :data="records" v-loading="loading">
       <el-table-column label="时间" min-width="160"><template #default="{row}">{{ new Date(row.usedAt).toLocaleString('zh-CN') }}</template></el-table-column>
       <el-table-column label="客户" min-width="100"><template #default="{row}">{{ row.holding.member?.name }}</template></el-table-column>
-      <el-table-column label="项目" min-width="120"><template #default="{row}">{{ row.holding.plan?.service?.name || row.holding.planName }}</template></el-table-column>
+      <el-table-column label="项目" min-width="120"><template #default="{row}">{{ row.holding.serviceNameSnapshot || row.holding.plan?.service?.name || row.holding.planName }}</template></el-table-column>
+      <el-table-column label="本次扣次"><template #default="{row}">{{ row.quantity ?? 1 }} 次</template></el-table-column>
       <el-table-column prop="remainingAfter" label="剩余次数" />
       <el-table-column label="状态"><template #default="{row}">{{ row.reversedAt ? '已撤销' : '有效' }}</template></el-table-column>
     </el-table>
@@ -13,8 +14,8 @@
       <el-empty v-if="!records.length" description="暂无服务记录" />
       <article v-for="row in records" :key="row.id">
         <strong>{{ row.holding.member?.name }}</strong> · {{ row.reversedAt ? '已撤销' : '有效' }}
-        <div>{{ row.holding.plan?.service?.name || row.holding.planName }}</div>
-        <div>{{ new Date(row.usedAt).toLocaleString('zh-CN') }} · 剩余 {{ row.remainingAfter ?? '—' }} 次</div>
+        <div>{{ row.holding.serviceNameSnapshot || row.holding.plan?.service?.name || row.holding.planName }}</div>
+        <div>{{ new Date(row.usedAt).toLocaleString('zh-CN') }} · 本次扣 {{ row.quantity ?? 1 }} 次 · 剩余 {{ row.remainingAfter ?? '—' }} 次</div>
       </article>
     </div>
   </div>

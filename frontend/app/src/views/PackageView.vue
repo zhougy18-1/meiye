@@ -6,7 +6,7 @@
         <p>购买时记一次收款，护理时只扣次数，避免重复计算营业收入。</p>
       </div>
       <div v-if="canManage" class="heading-actions">
-        <el-button @click="planDialog = true">新建套餐</el-button>
+        <el-button @click="openPlan()">新建套餐</el-button>
         <el-button type="primary" @click="openPurchase">办理套餐</el-button>
       </div>
     </div>
@@ -19,14 +19,14 @@
     />
 
     <el-card v-if="canManage" shadow="never" class="plan-management">
-      <template #header><div class="plan-management-head"><strong>套餐模板管理</strong><span class="muted">老板可删除无已售次卡引用的模板；有引用会保留台账</span></div></template>
+      <template #header><div class="plan-management-head"><strong>套餐模板管理</strong><span class="muted">老板可编辑模板；编辑不改变已售次卡权益</span></div></template>
       <el-table :data="plans" size="small" stripe>
         <el-table-column label="套餐模板" min-width="180"><template #default="{ row }">{{ row.name }}</template></el-table-column>
         <el-table-column label="项目" min-width="120"><template #default="{ row }">{{ row.service?.name || '—' }}</template></el-table-column>
         <el-table-column label="次数" width="80" prop="totalUses" />
         <el-table-column label="售价" width="90"><template #default="{ row }">¥{{ row.price }}</template></el-table-column>
         <el-table-column label="状态" width="80"><template #default="{ row }">{{ row.active ? '启用' : '停用' }}</template></el-table-column>
-        <el-table-column label="操作" width="100" fixed="right"><template #default="{ row }"><el-button link type="danger" @click="removePlan(row)">删除</el-button></template></el-table-column>
+        <el-table-column label="操作" width="140" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="openPlan(row)">编辑</el-button><el-button link type="danger" @click="removePlan(row)">删除</el-button></template></el-table-column>
       </el-table>
     </el-card>
 
@@ -38,10 +38,13 @@
       <el-card v-if="summary.openingHoldingCount" shadow="never"><span>期初权益</span><strong>{{ summary.openingHoldingCount }} 份 / {{ summary.openingRemainingUses }} 次</strong></el-card>
     </div>
 
-    <div class="toolbar">
-      <el-input v-model="keyword" clearable placeholder="搜索顾客、手机号或套餐" style="max-width: 320px" />
-      <el-button @click="loadAll">刷新</el-button>
-      <el-button v-if="['ADMIN', 'MANAGER'].includes(userStore.userRole)" @click="openServiceRecords">服务记录</el-button>
+    <InactivityRanking v-if="canViewRecords" ref="inactivityRanking" />
+    <div class="toolbar holdings-toolbar">
+      <el-input v-model="keyword" clearable placeholder="搜索顾客、手机号或套餐" class="holdings-search" />
+      <div class="toolbar-actions">
+        <el-button @click="loadAll">刷新</el-button>
+        <el-button v-if="canViewRecords" @click="openServiceRecords">服务记录</el-button>
+      </div>
     </div>
 
     <el-table class="holdings-table" :data="filteredHoldings" v-loading="loading" row-key="id" stripe @expand-change="onHoldingExpand">
@@ -58,7 +61,7 @@
                 :type="usage.reversedAt ? 'info' : 'success'"
               >
                 <div>
-                  扣 1 次 · 美容师 {{ usage.staffName || '历史记录未标注' }} · 操作人 {{ usage.usedByName }}
+                  扣 {{ usage.quantity ?? 1 }} 次 · 美容师 {{ usage.staffName || '历史记录未标注' }} · 操作人 {{ usage.usedByName }}
                   <el-tag v-if="usage.reversedAt" type="info" size="small">已撤销</el-tag>
                 </div>
                 <small v-if="usage.note">备注：{{ usage.note }}</small>
@@ -116,7 +119,7 @@
       </el-table-column>
       <el-table-column label="套餐" min-width="170"><template #default="scope">{{ scope.row.planName }} <el-tag v-if="scope.row.source === 'OPENING'" size="small" type="warning">期初权益</el-tag></template></el-table-column>
       <el-table-column label="项目" min-width="120">
-        <template #default="scope">{{ scope.row.plan?.service?.name || '-' }}</template>
+        <template #default="scope">{{ scope.row.serviceNameSnapshot || scope.row.plan?.service?.name || '-' }}</template>
       </el-table-column>
       <el-table-column label="剩余/总次数" width="125">
         <template #default="scope"><strong>{{ scope.row.remainingUses }}</strong> / {{ scope.row.totalUses }}</template>
@@ -139,7 +142,7 @@
             :disabled="!canRedeem(scope.row)"
             :loading="busyId === scope.row.id"
             @click="redeem(scope.row)"
-          >扣 1 次</el-button>
+          >扣次</el-button>
           <el-button
             v-if="canManage && !isClosed(scope.row)" size="small"
             @click="toggleStatus(scope.row)"
@@ -162,10 +165,10 @@
       <el-empty v-if="!filteredHoldings.length" description="暂无套餐" :image-size="50" />
       <article v-for="row in filteredHoldings" :key="row.id" class="holding-card">
         <div class="holding-head"><strong>{{ row.member?.name }}</strong><el-tag :type="statusType(row)">{{ statusText(row) }}</el-tag></div>
-        <div>{{ row.planName }} · {{ row.plan?.service?.name || '—' }}</div>
+        <div>{{ row.planName }} · {{ row.serviceNameSnapshot || row.plan?.service?.name || '—' }}</div>
         <div class="muted">{{ row.member?.phone || '手机号未填写' }} · 剩余 {{ row.remainingUses }} / {{ row.totalUses }} 次</div>
         <div class="holding-actions">
-          <el-button type="primary" :disabled="!canRedeem(row)" :loading="busyId === row.id" @click="redeem(row)">扣 1 次</el-button>
+          <el-button type="primary" :disabled="!canRedeem(row)" :loading="busyId === row.id" @click="redeem(row)">扣次</el-button>
           <el-button v-if="canManage && !isClosed(row)" @click="toggleStatus(row)">{{ row.status === 'ACTIVE' ? '暂停' : '恢复' }}</el-button>
           <el-button v-if="canManage && canCloseout(row)" @click="openCloseout(row, 'REFUND')">退款</el-button>
           <el-button v-if="canManage && canCloseout(row)" @click="openCloseout(row, 'VOID')">作废</el-button>
@@ -186,8 +189,9 @@
       <el-table class="records-table" :data="serviceRecords" v-loading="recordsLoading">
         <el-table-column label="日期" min-width="150"><template #default="{ row }">{{ formatDate(row.usedAt) }}</template></el-table-column>
         <el-table-column label="客户" min-width="100"><template #default="{ row }">{{ row.holding.member?.name }}</template></el-table-column>
-        <el-table-column label="项目" min-width="100"><template #default="{ row }">{{ row.holding.plan?.service?.name || row.holding.planName }}</template></el-table-column>
+        <el-table-column label="项目" min-width="100"><template #default="{ row }">{{ row.holding.serviceNameSnapshot || row.holding.plan?.service?.name || row.holding.planName }}</template></el-table-column>
         <el-table-column label="美容师" min-width="100"><template #default="{ row }">{{ row.staffName || '历史记录未标注' }}</template></el-table-column>
+        <el-table-column label="本次扣次" width="90"><template #default="{ row }">{{ row.quantity ?? 1 }} 次</template></el-table-column>
         <el-table-column label="剩余次数" min-width="90"><template #default="{ row }">{{ row.remainingAfter ?? '—' }}</template></el-table-column>
         <el-table-column label="状态" width="80"><template #default="{ row }">{{ row.reversedAt ? '已撤销' : '有效' }}</template></el-table-column>
       </el-table>
@@ -195,14 +199,20 @@
         <el-empty v-if="!serviceRecords.length" description="暂无服务记录" :image-size="50" />
         <article v-for="row in serviceRecords" :key="row.id" class="record-card">
           <div><strong>{{ row.holding.member?.name }}</strong><span>{{ row.reversedAt ? '已撤销' : '有效' }}</span></div>
-          <div>{{ row.holding.plan?.service?.name || row.holding.planName }}</div>
+          <div>{{ row.holding.serviceNameSnapshot || row.holding.plan?.service?.name || row.holding.planName }}</div>
           <div class="muted">{{ formatDate(row.usedAt) }} · {{ row.staffName || '历史记录未标注' }}</div>
-          <div>剩余 {{ row.remainingAfter ?? '—' }} 次</div>
+          <div>本次扣 {{ row.quantity ?? 1 }} 次 · 剩余 {{ row.remainingAfter ?? '—' }} 次</div>
         </article>
       </div>
     </el-dialog>
     <el-dialog v-model="redeemDialog" title="确认扣次" width="min(480px, 95vw)" :close-on-click-modal="false">
       <el-form label-position="top">
+        <p>{{ redeemTarget?.member?.name || '待确认扣次' }} · {{ redeemTarget?.serviceNameSnapshot || redeemTarget?.planName }}</p>
+        <el-form-item label="本次扣次数量" required>
+          <el-input-number v-model="redeemForm.quantity" :min="1" :max="redeemForm.locked ? undefined : redeemTarget?.remainingUses" :step="1" step-strictly :disabled="!!redeemForm.locked" aria-label="本次扣次数量" />
+        </el-form-item>
+        <p v-if="!redeemForm.locked" class="muted">当前剩余 {{ redeemTarget?.remainingUses }} 次，确认后剩余 {{ Math.max(0, (redeemTarget?.remainingUses || 0) - (redeemForm.quantity || 0)) }} 次</p>
+        <el-alert v-else type="warning" :closable="false" title="上次结果待确认，数量和美容师已锁定，请用原请求重试。" />
         <el-form-item label="美容师" required>
           <el-select v-model="redeemForm.staffId" placeholder="请选择美容师" style="width:100%" :disabled="!!redeemForm.locked">
             <el-option v-for="person in staffList" :key="person.id" :label="person.name" :value="person.id" />
@@ -212,7 +222,7 @@
       </el-form>
       <template #footer><el-button @click="redeemDialog=false">关闭</el-button><el-button type="primary" :loading="!!busyId" @click="submitRedeem">确认扣次</el-button></template>
     </el-dialog>
-    <el-dialog v-model="planDialog" title="新建套餐模板" width="480px">
+    <el-dialog v-model="planDialog" :title="editingPlan ? '编辑套餐模板' : '新建套餐模板'" width="min(480px, 95vw)">
       <el-form :model="planForm" label-width="90px">
         <el-form-item label="套餐名称" required><el-input v-model="planForm.name" placeholder="例如：大白肌3次体验" /></el-form-item>
         <el-form-item label="护理项目" required>
@@ -222,8 +232,10 @@
         </el-form-item>
         <el-form-item label="可用次数" required><el-input-number v-model="planForm.totalUses" :min="1" :max="1000" /></el-form-item>
         <el-form-item label="售价" required><el-input v-model="planForm.price" prefix-icon="Money" /></el-form-item>
-        <el-form-item label="有效天数"><el-input-number v-model="planForm.validDays" :min="1" :max="3650" placeholder="留空为长期" /></el-form-item>
+        <el-form-item v-if="!editingPlan" label="有效天数"><el-input-number v-model="planForm.validDays" :min="1" :max="3650" placeholder="留空为长期" /></el-form-item>
+        <el-form-item v-if="editingPlan" label="启用状态"><el-switch v-model="planForm.active" active-text="启用" inactive-text="停用" /></el-form-item>
       </el-form>
+      <el-alert v-if="editingPlan" type="info" :closable="false" title="修改只影响后续办理，已售次卡的权益保持不变。" />
       <template #footer><el-button @click="planDialog=false">取消</el-button><el-button type="primary" :loading="saving" @click="savePlan">保存</el-button></template>
     </el-dialog>
 
@@ -336,18 +348,22 @@ import { useUserStore } from '@/stores/user';
 import { getMembers } from '@/api/member.js';
 import { getStaffList } from '@/api/staff.js';
 import {
-  createPackagePlan, getPackageHoldings, getPackagePlans, getPackageServices,
+  createPackagePlan, updatePackagePlan, getPackageHoldings, getPackagePlans, getPackageServices,
   getPackageSummary, purchasePackage, redeemPackage, reversePackageUsage, setPackageStatus,
   refundPackage, voidPackage, getPackageAudits, getServiceRecords, deletePackageHolding, deletePackagePlan,
 } from '@/api/package.js';
+import InactivityRanking from '@/components/InactivityRanking.vue';
+import { validatePackagePlan, validRedeemQuantity, definitiveRedeemRejection } from '@/utils/packageUpgrade.js';
 import { createLazyAuditLoader } from '@/utils/lazyAudit.js';
 
 const userStore = useUserStore();
 const canManage = computed(() => userStore.userRole === 'ADMIN');
+const canViewRecords = computed(() => ['ADMIN', 'MANAGER'].includes(userStore.userRole));
 const loading = ref(false);
 const saving = ref(false);
 const busyId = ref('');
 const keyword = ref('');
+const inactivityRanking = ref(null);
 const holdings = ref([]);
 const plans = ref([]);
 const services = ref([]);
@@ -355,7 +371,7 @@ const members = ref([]);
 const staffList = ref([]);
 const redeemDialog = ref(false);
 const redeemTarget = ref(null);
-const redeemForm = reactive({ staffId: '', note: '', requestKey: '', locked: false });
+const redeemForm = reactive({ staffId: '', quantity: 1, note: '', requestKey: '', locked: false });
 const pendingRedeemKey = 'm77-pending-package-redeem';
 const recordsDialog = ref(false);
 const recordsLoading = ref(false);
@@ -374,8 +390,9 @@ async function openServiceRecords() {
 }
 const summary = reactive({ holdingCount: 0, paidAmount: '0.00', redeemedUses: 0, remainingUses: 0 });
 const planDialog = ref(false);
+const editingPlan = ref(null);
 const purchaseDialog = ref(false);
-const planForm = reactive({ name: '', serviceId: '', totalUses: 3, price: '99.00', validDays: 90 });
+const planForm = reactive({ name: '', serviceId: '', totalUses: 3, price: '99.00', validDays: 90, active: true });
 const purchaseForm = reactive({ memberId: '', planId: '', paidAmount: '', paymentMethod: 'DOUYIN', requestKey: '' });
 const paymentOptions = [
   { value: 'WECHAT_PAY', label: '微信支付' }, { value: 'ALIPAY', label: '支付宝' },
@@ -399,7 +416,7 @@ const activePlans = computed(() => plans.value.filter(item => item.active));
 const filteredHoldings = computed(() => {
   const key = keyword.value.trim().toLowerCase();
   if (!key) return holdings.value;
-  return holdings.value.filter(item => [item.member?.name, item.member?.phone, item.planName, item.plan?.service?.name]
+  return holdings.value.filter(item => [item.member?.name, item.member?.phone, item.planName, item.serviceNameSnapshot || item.plan?.service?.name]
     .some(value => String(value || '').toLowerCase().includes(key)));
 });
 
@@ -416,15 +433,24 @@ async function loadAll() {
     members.value = memberData.members || memberData.data || [];
     Object.assign(summary, summaryData);
     auditLoader.reset();
+    await inactivityRanking.value?.refresh();
   } finally { loading.value = false; }
 }
 
+function openPlan(row = null) {
+  editingPlan.value = row ? { id: row.id, revision: row.revision } : null;
+  Object.assign(planForm, row ? { name: row.name, serviceId: row.serviceId, totalUses: row.totalUses, price: String(row.price), validDays: row.validDays, active: row.active } : { name: '', serviceId: '', totalUses: 3, price: '99.00', validDays: 90, active: true });
+  planDialog.value = true;
+}
 async function savePlan() {
-  if (!planForm.name.trim() || !planForm.serviceId || Number(planForm.price) <= 0) return ElMessage.warning('请完整填写套餐信息');
+  const validationError = validatePackagePlan(planForm);
+  if (validationError) return ElMessage.warning(validationError);
   saving.value = true;
   try {
-    await createPackagePlan({ ...planForm, name: planForm.name.trim(), price: Number(planForm.price).toFixed(2), validDays: planForm.validDays || null });
-    ElMessage.success('套餐模板已创建');
+    const data = { name: planForm.name.trim(), serviceId: planForm.serviceId, totalUses: planForm.totalUses, price: Number(planForm.price).toFixed(2) };
+    if (editingPlan.value) await updatePackagePlan(editingPlan.value.id, { ...data, active: planForm.active, expectedRevision: editingPlan.value.revision });
+    else await createPackagePlan({ ...data, validDays: planForm.validDays || null });
+    ElMessage.success(editingPlan.value ? '套餐模板已更新，已售次卡权益不变' : '套餐模板已创建');
     planDialog.value = false;
     await loadAll();
   } finally { saving.value = false; }
@@ -467,7 +493,7 @@ async function redeem(row) {
   if (redeemForm.locked && redeemTarget.value?.id !== row.id) return ElMessage.warning('请先完成上一次扣次的重试');
   if (!redeemForm.locked) {
     redeemTarget.value = row;
-    Object.assign(redeemForm, { staffId: '', note: '', requestKey: crypto.randomUUID(), locked: false });
+    Object.assign(redeemForm, { staffId: '', quantity: 1, note: '', requestKey: crypto.randomUUID(), locked: false });
   }
   const result = await getStaffList({ status: 'ACTIVE' });
   staffList.value = (Array.isArray(result) ? result : (result.staff || result.data || [])).filter(person => person.canPerformService);
@@ -475,30 +501,34 @@ async function redeem(row) {
 }
 async function submitRedeem() {
   if (!redeemForm.staffId) return ElMessage.warning('请选择美容师');
+  if (!validRedeemQuantity(redeemForm.quantity, redeemForm.locked ? undefined : redeemTarget.value?.remainingUses)) return ElMessage.warning('扣次数量必须为不超过剩余次数的正整数');
   if (busyId.value) return;
   redeemForm.locked = true;
-  sessionStorage.setItem(pendingRedeemKey, JSON.stringify({ holdingId: redeemTarget.value.id, staffId: redeemForm.staffId, note: redeemForm.note, requestKey: redeemForm.requestKey }));
+  sessionStorage.setItem(pendingRedeemKey, JSON.stringify({ holdingId: redeemTarget.value.id, staffId: redeemForm.staffId, quantity: redeemForm.quantity, note: redeemForm.note, requestKey: redeemForm.requestKey }));
   busyId.value = redeemTarget.value.id;
   try {
-    await redeemPackage(redeemTarget.value.id, { requestKey: redeemForm.requestKey, staffId: redeemForm.staffId, note: redeemForm.note });
-    ElMessage.success('已扣除1次');
+    await redeemPackage(redeemTarget.value.id, { requestKey: redeemForm.requestKey, staffId: redeemForm.staffId, quantity: redeemForm.quantity, note: redeemForm.note });
+    ElMessage.success(`已扣除${redeemForm.quantity}次`);
     sessionStorage.removeItem(pendingRedeemKey);
     redeemForm.locked = false;
     redeemDialog.value = false;
     await loadAll();
   } catch (error) {
-    if ([400, 404, 422].includes(error?.response?.status)) {
+    if (definitiveRedeemRejection(error)) {
       sessionStorage.removeItem(pendingRedeemKey);
       redeemForm.locked = false;
+      await loadAll();
+      redeemTarget.value = holdings.value.find(row => row.id === redeemTarget.value.id) || redeemTarget.value;
+      redeemForm.quantity = Math.min(redeemForm.quantity, Math.max(1, redeemTarget.value.remainingUses || 0));
     }
-    throw error;
+    // API interceptor already reports failures; preserve pending state for unknown outcomes.
   } finally { busyId.value = ''; }
 }
 
 async function reverseUsage(usage) {
   let reason;
   try {
-    const result = await ElMessageBox.prompt('撤销后会恢复1次，请填写原因', '撤销扣次', { inputPlaceholder: '例如：员工误操作', inputValidator: value => Boolean(value?.trim()) || '必须填写原因', confirmButtonText: '确认撤销', cancelButtonText: '取消' });
+    const result = await ElMessageBox.prompt(`撤销后会恢复${usage.quantity ?? 1}次，请填写原因`, '撤销扣次', { inputPlaceholder: '例如：员工误操作', inputValidator: value => Boolean(value?.trim()) || '必须填写原因', confirmButtonText: '确认撤销', cancelButtonText: '取消' });
     reason = result.value.trim();
   } catch { return; }
   await reversePackageUsage(usage.id, { reason });
@@ -571,7 +601,7 @@ async function removeHolding(row) {
 const expired = row => Boolean(row.expiresAt && new Date(row.expiresAt) <= new Date());
 const isClosed = row => ['REFUNDED', 'VOID'].includes(row.status);
 const canCloseout = row => !isClosed(row) && ['ACTIVE', 'PAUSED'].includes(row.status);
-const canRedeem = row => row.status === 'ACTIVE' && row.remainingUses > 0 && !expired(row);
+const canRedeem = row => row.status === 'ACTIVE' && row.planActiveSnapshot !== false && row.remainingUses > 0 && !expired(row);
 const statusText = row => row.status === 'REFUNDED' ? '已退款'
   : row.status === 'VOID' ? '已作废'
     : expired(row) ? '已过期'
@@ -590,7 +620,7 @@ onMounted(async () => {
   try {
     const pending = JSON.parse(raw);
     redeemTarget.value = holdings.value.find(item => item.id === pending.holdingId) || { id: pending.holdingId };
-    Object.assign(redeemForm, pending, { locked: true });
+    Object.assign(redeemForm, { quantity: 1 }, pending, { locked: true });
     const result = await getStaffList({ status: 'ACTIVE' });
     staffList.value = Array.isArray(result) ? result : (result.staff || result.data || []);
     redeemDialog.value = true;
@@ -608,6 +638,9 @@ onMounted(async () => {
 .page-heading h2 { margin: 0 0 6px; }
 .page-heading p, .muted, small { color: #909399; margin: 0; }
 .heading-actions { display: flex; }
+.holdings-search { max-width: 320px; min-width: 160px; }
+.toolbar-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
+.toolbar-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .summary-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .summary-grid :deep(.el-card__body) { display: flex; flex-direction: column; gap: 8px; }
 .summary-grid strong { font-size: 26px; color: var(--el-color-primary); }
@@ -625,6 +658,8 @@ onMounted(async () => {
 small { display: block; margin: 4px 0; }
 @media (max-width: 767px) {
   .page-heading, .toolbar { align-items: stretch; flex-direction: column; }
+  .holdings-search { max-width: none; width: 100%; }
+  .toolbar-actions { margin-left: 0; }
   .summary-grid { grid-template-columns: repeat(2, 1fr); }
   .heading-actions > * { flex: 1; }
   .records-table { display: none; }
