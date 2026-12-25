@@ -40,3 +40,21 @@ test('ranking and details do not change business rows',async()=>{
  const snapshot=async()=>JSON.stringify(await Promise.all([db.member.findMany({where:{id:{in:ids}},orderBy:{id:'asc'}}),db.transaction.findMany({where:{id:{startsWith:prefix}}}),db.packageUsage.count(),db.packageHolding.count()]));
  const before=await snapshot();await request(`/packages/inactivity?search=${prefix}&balance=without&pageSize=1&page=2`);await request(`/packages/inactivity/${ids[0]}`,tokens.MANAGER);assert.equal(await snapshot(),before);
 });
+test('real query aggregates multiple valid cards, separates pauses and ignores reversed latest usage',async()=>{
+ const memberId=`${prefix}-mixed`, serviceId=`${prefix}-service`, planId=`${prefix}-plan`;
+ const days=n=>new Date(Date.now()-n*86400000);
+ try {
+  await db.member.create({data:{id:memberId,name:`${prefix}多卡虚构会员`,registrationDate:days(90)}});
+  await db.service.create({data:{id:serviceId,name:'模板当前项目',standardPrice:10}});
+  await db.packagePlan.create({data:{id:planId,name:'虚构模板',serviceId,totalUses:10,price:10,createdBy:prefix}});
+  for(const [i,status,remainingUses,expiresAt] of [[0,'ACTIVE',3,null],[1,'ACTIVE',4,null],[2,'PAUSED',5,null],[3,'ACTIVE',8,days(1)],[4,'VOID',9,null],[5,'REFUNDED',9,null]]) {
+   await db.packageHolding.create({data:{id:`${prefix}-holding-${i}`,memberId,planId,planName:'虚构历史卡',serviceIdSnapshot:serviceId,serviceNameSnapshot:'售出时虚构项目',planActiveSnapshot:true,totalUses:10,remainingUses,paidAmount:10,paymentMethod:'CASH',status,expiresAt,createdBy:prefix,createdByName:prefix,requestKey:`${prefix}-purchase-${i}`}});
+  }
+  for(const [i,usedAt,reversedAt] of [[0,days(2),null],[1,days(1),days(0)]])await db.packageUsage.create({data:{holdingId:`${prefix}-holding-4`,requestKey:`${prefix}-usage-${i}`,usedAt,usedBy:prefix,usedByName:prefix,staffName:'虚构快照美容师',reversedAt}});
+  const r=await request(`/packages/inactivity?search=${encodeURIComponent(`${prefix}多卡`)}`);assert.equal(r.status,200);assert.equal(r.body.total,1);
+  const row=r.body.items[0];assert.equal(row.remainingUses,7);assert.equal(row.cardCount,2);assert.equal(row.pausedUses,5);assert.equal(row.pausedCardCount,1);assert.equal(row.daysAbsent,2);assert.equal(row.lastServiceName,'售出时虚构项目');assert.equal(row.lastStaffName,'虚构快照美容师');
+  assert.equal((await request(`/packages/inactivity?search=${encodeURIComponent(`${prefix}多卡`)}&balance=without`)).body.total,0);
+ } finally {
+  await db.packageUsage.deleteMany({where:{holding:{memberId}}});await db.packageHolding.deleteMany({where:{memberId}});await db.packagePlan.deleteMany({where:{id:planId}});await db.service.deleteMany({where:{id:serviceId}});await db.member.deleteMany({where:{id:memberId}});
+ }
+});
