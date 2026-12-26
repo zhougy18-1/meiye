@@ -51,3 +51,5 @@ export const updateAppointmentSchedule = (id, data) => request({
 export const appendAppointmentServices = (id, data) => request({
   url: `/appointments/${id}/services`, method: 'patch', data,
 });
+
+export const deleteExpiredAppointment = (id) => request({ url: `/appointments/${id}`, method: 'delete' });

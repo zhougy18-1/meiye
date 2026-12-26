@@ -17,3 +17,7 @@ export const voidPackage = (id, data) => request({ url: `/packages/holdings/${id
 export const getPackageAudits = (id) => request({ url: `/packages/holdings/${id}/audits`, method: 'get' });
 export const getServiceRecords = (params) => request({ url: '/packages/service-records', method: 'get', params });
 export const deletePackageHolding = (id) => request({ url: `/packages/holdings/${id}`, method: 'delete' });
+
+export const updatePackagePlan = (id, data) => request({ url: `/packages/plans/${id}`, method: 'patch', data });
+export const getInactivityRanking = (params) => request({ url: '/packages/inactivity', method: 'get', params });
+export const getInactivityDetail = (id) => request({ url: `/packages/inactivity/${id}`, method: 'get' });

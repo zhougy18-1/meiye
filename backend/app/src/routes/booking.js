@@ -115,6 +115,7 @@ export default async function (fastify, opts) {
 
     const phoneConflict = await prisma.appointment.findFirst({
       where: {
+        deletedAt: null,
         customerPhone,
         appointmentTime: { gte: timeRangeStart, lte: timeRangeEnd },
         status: { in: ['PENDING', 'CONFIRMED', 'ARRIVED', 'IN_SERVICE'] }

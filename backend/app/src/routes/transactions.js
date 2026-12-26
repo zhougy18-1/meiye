@@ -61,7 +61,7 @@ async function lockCheckoutAppointment(tx, request) {
   if (!id) return;
   await tx.$queryRaw`SELECT id FROM Appointment WHERE id = ${id} FOR UPDATE`;
   const appointment = await tx.appointment.findUnique({ where: { id }, include: { services: { select: { id: true } } } });
-  if (!appointment || appointment.status !== 'COMPLETED' || appointment.transactionId || (appointment.memberId || null) !== (request.body.memberId || null)) {
+  if (!appointment || appointment.deletedAt || appointment.status !== 'COMPLETED' || appointment.transactionId || (appointment.memberId || null) !== (request.body.memberId || null)) {
     const error = new Error('预约未完成、已开单或客户不匹配，请刷新后核对'); error.statusCode = 409; throw error;
   }
   const settlement = await getAppointmentSettlement(tx, appointment);

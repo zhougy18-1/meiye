@@ -69,7 +69,7 @@
           <el-form v-if="settlementReady(selected) && selected.memberId && pendingServiceIds(selected).length" label-position="top" class="appointment-package-form">
             <el-form-item label="对待结算项目使用套餐">
               <el-select v-model="chosenHolding" placeholder="选择本次使用的套餐" style="width:100%" :loading="loadingHoldings" :disabled="redeeming || loadingHoldings" clearable aria-label="对待结算项目使用套餐">
-                <el-option v-for="holding in matchingHoldings" :key="holding.id" :value="holding.id" :label="`${holding.planName} · ${holding.plan?.service?.name || '对应项目'}（剩余 ${holding.remainingUses} 次）`" />
+                <el-option v-for="holding in matchingHoldings" :key="holding.id" :value="holding.id" :label="`${holding.planName} · ${holding.serviceNameSnapshot || holding.plan?.service?.name || '对应项目'}（剩余 ${holding.remainingUses} 次）`" />
               </el-select>
             </el-form-item>
             <small>每次只扣所选套餐对应的一个项目，其余项目继续等待收银或扣次。</small>
@@ -80,6 +80,7 @@
           <el-button v-if="canReschedule(selected)" @click="openReschedule">调整预约</el-button>
           <el-button v-if="nextState(selected.status)" type="primary" @click="advance">{{ nextState(selected.status).label }}</el-button>
           <el-button v-if="canExpire(selected.status)" @click="expire">标记失效</el-button>
+          <el-button v-if="selected.status === 'EXPIRED'" type="danger" :loading="deleting" @click="removeExpired">删除预约</el-button>
           <el-button v-if="selected.status === 'COMPLETED' && chosenHolding && settlementReady(selected)" type="success" :loading="redeeming" :disabled="loadingHoldings" @click="redeemAppointment">套餐扣次</el-button>
           <el-button v-if="selected.status === 'COMPLETED' && !selected.transactionId && settlementReady(selected) && pendingServiceIds(selected).length" type="success" :disabled="redeeming" @click="goToCheckout(selected)">去开单（剩余{{ pendingServiceIds(selected).length }}项）</el-button>
         </div>
@@ -93,7 +94,7 @@ import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useUserStore } from '@/stores/user';
 import { useTransactionStore } from '@/stores/transaction';
-import { getAppointments, updateAppointmentStatus } from '@/api/appointment.js';
+import { getAppointments, updateAppointmentStatus, deleteExpiredAppointment } from '@/api/appointment.js';
 import { getStaffList } from '@/api/staff.js';
 import { getPackageHoldings, redeemPackage } from '@/api/package.js';
 import request from '@/api/index.js';
@@ -105,11 +106,12 @@ const store = useUserStore(), router = useRouter(), transactions = useTransactio
 const canEdit = computed(() => ['ADMIN', 'MANAGER'].includes(store.userRole));
 const rescheduleForm = ref(null), appendForm = ref(null);
 const formComponent = ref(null), weekStripRef = ref(null), loading = ref(false), redeeming = ref(false);
+const deleting = ref(false);
 const selected = ref(null), appointments = ref([]), people = ref([]), statusFilter = ref('');
 const detailHoldings = ref([]), chosenHolding = ref(null), loadingHoldings = ref(false), settlementError = ref('');
 const settlementReady = item => !!item?.settlement && ['settledServiceIds', 'pendingServiceIds', 'packageServiceIds'].every(key => Array.isArray(item.settlement[key]));
 const pendingServiceIds = item => settlementReady(item) ? item.settlement.pendingServiceIds : [];
-const matchingHoldings = computed(() => detailHoldings.value.filter(item => item.status === 'ACTIVE' && item.remainingUses > 0 && item.plan?.active !== false && (!item.expiresAt || new Date(item.expiresAt) > new Date()) && pendingServiceIds(selected.value).includes(item.plan?.service?.id || item.plan?.serviceId)));
+const matchingHoldings = computed(() => detailHoldings.value.filter(item => item.status === 'ACTIVE' && item.remainingUses > 0 && item.planActiveSnapshot !== false && (!item.expiresAt || new Date(item.expiresAt) > new Date()) && pendingServiceIds(selected.value).includes(item.serviceIdSnapshot || item.plan?.service?.id || item.plan?.serviceId)));
 let holdingsGeneration = 0;
 watch(selected, async item => {
   const generation = ++holdingsGeneration;
@@ -174,6 +176,15 @@ const canExpire = status => ['PENDING','CONFIRMED','ARRIVED'].includes(status);
 async function setStatus(status) { await updateAppointmentStatus(selected.value.id,status); selected.value=null; await load(); }
 async function advance() { await setStatus(nextState(selected.value.status).code); }
 async function expire() { await ElMessageBox.confirm('确定将这条预约标记为失效？','确认操作'); await setStatus('EXPIRED'); }
+async function removeExpired() {
+  const item = selected.value;
+  if (deleting.value || item?.status !== 'EXPIRED') return;
+  try { await ElMessageBox.confirm(`删除“${item.customerName}”的已失效预约？删除后不再显示，历史审计保留；有关联结算记录的预约不能删除。`, '确认删除预约', { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' }); }
+  catch { return; }
+  deleting.value = true;
+  try { await deleteExpiredAppointment(item.id); selected.value = null; ElMessage.success('已失效预约已删除'); await load(); }
+  finally { deleting.value = false; }
+}
 async function redeemAppointment() {
   const item=selected.value;
   if (redeeming.value || loadingHoldings.value || !settlementReady(item)) return;

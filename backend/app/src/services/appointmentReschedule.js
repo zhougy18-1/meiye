@@ -22,7 +22,7 @@ export async function rescheduleAppointment(db, id, body, actor) {
   return db.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM Appointment WHERE id = ${id} FOR UPDATE`;
     const current = await tx.appointment.findUnique({ where: { id }, include: { services: { select: { id: true } } } });
-    if (!current) throw new SchedulingError('预约不存在', 404);
+    if (!current || current.deletedAt) throw new SchedulingError('预约不存在或已删除', 404);
     if (!editable.has(current.status) || current.transactionId) throw new SchedulingError('仅待确认、生效中或已到店的预约可以改期；服务及结算记录不能改动');
     const before = state(current);
     const after = state({ ...current, appointmentTime: start, endTime: end, assignedStaffId: body.assignedStaffId });
@@ -38,7 +38,7 @@ export async function rescheduleAppointment(db, id, body, actor) {
     if (current.packageHoldingId) {
       const holding = await tx.packageHolding.findUnique({ where: { id: current.packageHoldingId }, include: { plan: true } });
       if (!holding || holding.memberId !== current.memberId || holding.status !== 'ACTIVE' || holding.remainingUses < 1
-        || (holding.expiresAt && holding.expiresAt <= start) || !current.services.some(service => service.id === holding.plan.serviceId)) {
+        || (holding.expiresAt && holding.expiresAt <= start) || !current.services.some(service => service.id === (holding.serviceIdSnapshot || holding.plan.serviceId))) {
         throw new SchedulingError('预约关联套餐在新时段不可用，请先核对套餐有效期及剩余次数');
       }
     }

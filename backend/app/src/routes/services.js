@@ -73,12 +73,13 @@ export default async function (fastify, opts) {
     }
 
     // 有历史引用时不能物理删除：保留收银、预约、工资和审计链，只做下架归档。
-    const [relatedTransactions, relatedAppointments, relatedPlans] = await Promise.all([
+    const [relatedTransactions, relatedAppointments, relatedPlans, relatedHoldings] = await Promise.all([
       tx.transactionItem.count({ where: { serviceId: id } }),
       tx.appointment.count({ where: { services: { some: { id } } } }),
       tx.packagePlan.count({ where: { serviceId: id } }),
+      tx.packageHolding.count({ where: { serviceIdSnapshot: id } }),
     ]);
-    if (relatedTransactions || relatedAppointments || relatedPlans) {
+    if (relatedTransactions || relatedAppointments || relatedPlans || relatedHoldings) {
       const archived = await tx.service.update({ where: { id }, data: { status: 'UNAVAILABLE' } });
       await writeBusinessAudit(tx, request.user, { action:'service-archive', targetType:'service', targetId:id, before:state(service), after:state(archived), method:'DELETE' });
       return { message: '该服务已有历史引用，已安全下架归档，历史记录保持不变。', archived: true };

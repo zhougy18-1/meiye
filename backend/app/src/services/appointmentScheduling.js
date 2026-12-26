@@ -12,6 +12,7 @@ export async function reserveStaff(tx, staffId, start, end, excludeAppointmentId
   if (!staff || staff.status !== 'ACTIVE' || !staff.canPerformService) throw new SchedulingError('请选择在职美容师', 400);
   const legacyStart = new Date(start.getTime() - 60 * 60 * 1000);
   const conflict = await tx.appointment.findFirst({ where: {
+    deletedAt: null,
     ...(excludeAppointmentId && { id: { not: excludeAppointmentId } }),
     assignedStaffId: staffId, status: { in: occupyingStatuses }, appointmentTime: { lt: end },
     OR: [{ endTime: { gt: start } }, { endTime: null, appointmentTime: { gt: legacyStart } }],

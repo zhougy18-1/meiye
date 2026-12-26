@@ -267,6 +267,8 @@ model Appointment {
   packageHoldingId String?           @db.VarChar(191)
   assignedStaffId  String?
   status           AppointmentStatus @default(PENDING)
+  deletedAt        DateTime?
+  deletedBy        String?
   notes            String?
   transactionId    String?           @unique
   // P0 缺口补齐：预约线索三字段（依赖待决 Q-05/Q-06/Q-07），全部可空，旧记录显示「未标注」。
@@ -459,6 +461,7 @@ model PackagePlan {
   price     Decimal          @db.Decimal(10, 2)
   validDays Int?
   active    Boolean          @default(true)
+  revision  Int              @default(1)
   createdAt DateTime         @default(now())
   createdBy String
   service   Service          @relation(fields: [serviceId], references: [id], onDelete: Restrict)
@@ -473,6 +476,9 @@ model PackageHolding {
   planId               String
   // 保存购买时的名称和次数，后续模板变更不影响已经售出的权益。
   planName             String
+  serviceIdSnapshot    String?
+  serviceNameSnapshot  String?
+  planActiveSnapshot   Boolean?
   totalUses            Int
   remainingUses        Int
   paidAmount           Decimal               @db.Decimal(10, 2)
@@ -541,6 +547,7 @@ model PackageUsage {
   staffId        String?        @db.VarChar(191)
   staffName      String?        @db.VarChar(191)
   remainingAfter Int?
+  quantity       Int            @default(1)
   appointmentId  String?        @db.VarChar(191)
   note           String?        @db.VarChar(500)
   reversedAt     DateTime?

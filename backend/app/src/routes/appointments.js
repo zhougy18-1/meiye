@@ -20,6 +20,7 @@ import { writeBusinessAudit } from '../services/auditBusiness.js';
 import { rescheduleAppointment } from '../services/appointmentReschedule.js';
 import { appendAppointmentServices } from '../services/appointmentAppend.js';
 import { getAppointmentSettlements } from '../services/appointmentSettlement.js';
+import { deleteExpiredAppointment } from '../services/appointmentDelete.js';
 
 export default async function (fastify, opts) {
   applyAuth(fastify, opts);
@@ -29,6 +30,7 @@ export default async function (fastify, opts) {
 
     const count = await prisma.appointment.count({
       where: {
+        deletedAt: null,
         appointmentTime: {
           gte: startOfToday,
           lte: endOfToday,
@@ -95,7 +97,7 @@ export default async function (fastify, opts) {
         await reserveStaff(tx, assignedStaffId, appointmentDate, endDate);
         if (packageHoldingId) {
           const holding = await tx.packageHolding.findUnique({ where: { id: packageHoldingId }, include: { plan: true } });
-          if (!holding || !memberId || holding.memberId !== memberId || holding.status !== 'ACTIVE' || holding.remainingUses < 1 || (holding.expiresAt && holding.expiresAt <= appointmentDate) || !serviceIds.includes(holding.plan.serviceId)) {
+          if (!holding || !memberId || holding.memberId !== memberId || holding.status !== 'ACTIVE' || holding.remainingUses < 1 || (holding.expiresAt && holding.expiresAt <= appointmentDate) || !serviceIds.includes(holding.serviceIdSnapshot || holding.plan.serviceId)) {
             throw new SchedulingError('请选择属于该客户且可用于所选项目的有效套餐', 400);
           }
         }
@@ -155,7 +157,7 @@ export default async function (fastify, opts) {
 
   fastify.get('/', { schema: appointmentsQuerySchema }, async (request, reply) => {
     const { startDate, endDate, staffId, status } = request.query;
-    const where = {};
+    const where = { deletedAt: null };
 
     if (startDate && endDate) {
         const { start, end } = shopDayRange(startDate, endDate);
@@ -207,6 +209,18 @@ export default async function (fastify, opts) {
     }
   });
 
+  fastify.delete('/:id', {
+    onRequest: [fastify.hasRole(['ADMIN', 'MANAGER'])],
+    schema: { params: { type: 'object', required: ['id'], additionalProperties: false, properties: { id: { type: 'string', minLength: 1, maxLength: 191, pattern: '^[a-zA-Z0-9_-]+$' } } } },
+  }, async (request, reply) => {
+    try { return await deleteExpiredAppointment(prisma, request.params.id, request.user); }
+    catch (error) {
+      if (error instanceof SchedulingError) return reply.code(error.statusCode).send({ message: error.message });
+      if (error.code === 'P2034') return reply.code(409).send({ message: '预约同时被修改，请刷新后重试' });
+      throw error;
+    }
+  });
+
   fastify.patch('/:id/status', { schema: updateAppointmentStatusSchema }, async (request, reply) => {
       const { id } = request.params;
       const { status } = request.body;
@@ -215,7 +229,7 @@ export default async function (fastify, opts) {
       const result = await prisma.$transaction(async tx => {
         await tx.$queryRaw`SELECT id FROM Appointment WHERE id = ${id} FOR UPDATE`;
         const current = await tx.appointment.findUnique({ where: { id } });
-        if (!current) return { error: 404, message: '预约不存在' };
+        if (!current || current.deletedAt) return { error: 404, message: '预约不存在或已删除' };
         if (current.status === status) return { appointment: current };
         if (!transitions[current.status]?.includes(status)) return { error: 409, message: '预约状态不能这样变更' };
         const updated = await tx.appointment.update({ where: { id }, data: { status } });
