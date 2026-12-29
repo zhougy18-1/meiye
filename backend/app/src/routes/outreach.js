@@ -1,0 +1,59 @@
+import { outreachContext } from '../services/outreachContext.js';
+import { createWriter } from '../services/outreachWriter.js';
+import { copyAction, generateCopy, updatePreference, usageSummary } from '../services/outreach.js';
+
+const id = { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,191}$' };
+const object = (properties, required = Object.keys(properties)) =>
+  ({ type: 'object', properties, required, additionalProperties: false });
+const callParams = object({ id });
+const preferences = object({
+  action: { enum: ['ALLOW','STOP','PAUSE','REPLY'] }, revision: { type: 'integer', minimum: 0 },
+  source: { enum: ['IN_STORE','WECHAT'] },
+  evidenceRef: { type: 'string', pattern: '^[A-Za-z0-9_-]{3,64}$' }
+}, ['action','revision']);
+const draft = object({
+  memberId: id, serviceId: id, tone: { enum: ['natural','brief'] },
+  snapshot: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+  requestKey: { type: 'string', pattern: '^[a-zA-Z0-9_-]{16,64}$' }
+}, ['memberId','tone','snapshot','requestKey']);
+const check = object({ serviceId: id, uses: { type: 'boolean' }, staff: { type: 'boolean' } }, ['uses','staff']);
+const event = object({ action: { enum: ['COPIED','DISMISS','SENT_MANUALLY'] } });
+
+export default async function outreachRoutes(app, options) {
+  const db = options.db || (await import('../db/prisma.js')).default;
+  const writer = options.writer === undefined ? createWriter() : options.writer;
+  app.addHook('onRequest', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!request.user && await app.authenticate(request, reply) !== true) return;
+    if (!['ADMIN','MANAGER'].includes(request.user.role)) return reply.code(403).send({ message: '无回访权限' });
+  });
+  // Reject extra keys before Fastify's default validator can silently discard them.
+  app.addHook('preValidation', async (request, reply) => {
+    const schema = request.routeOptions.schema?.body;
+    if (Object.keys(request.query || {}).length ||
+      (schema && Object.keys(request.body || {}).some(k => !Object.hasOwn(schema.properties,k))))
+      return reply.code(400).send({ message: '存在不支持的字段' });
+  });
+  app.setErrorHandler((error, request, reply) => {
+    if (error.validation) return reply.code(400).send({ message: '回访参数不正确' });
+    if (error.statusCode >= 400 && error.statusCode < 500)
+      return reply.code(error.statusCode).send({ message: error.message });
+    if (['P2034','P2002'].includes(error.code))
+      return reply.code(409).send({ message: '操作冲突，请刷新核对，切勿重复生成' });
+    request.log.error({ code: error.code || 'OUTREACH_FAILURE' }, '回访操作未完成');
+    return reply.code(503).send({ message: '回访操作未完成，请核对状态。拒收请先线下登记并停止联系' });
+  });
+  app.get('/outreach/:memberId', { schema: { params: object({ memberId: id }) } },
+    request => outreachContext(db, request.params.memberId, request.user, new Date()));
+  app.patch('/outreach/:memberId', { schema: { params: object({ memberId: id }), body: preferences } },
+    request => updatePreference(db, request));
+  app.post('/copy', { schema: { body: draft } }, request => generateCopy(db, request, writer));
+  app.post('/copy/:id/check', { schema: { params: callParams, body: check } },
+    request => copyAction(db, request, 'CHECK'));
+  app.post('/copy/:id/event', { schema: { params: callParams, body: event } },
+    request => copyAction(db, request, request.body.action));
+  app.get('/usage', async (request, reply) => {
+    if (request.user.role !== 'ADMIN') return reply.code(403).send({ message: '仅老板可查看用量' });
+    return { ...await usageSummary(db), enabled: !!writer };
+  });
+}

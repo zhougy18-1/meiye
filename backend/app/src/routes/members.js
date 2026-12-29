@@ -299,6 +299,10 @@ export default async function (fastify, opts) {
       where: { memberId: id },
       data: { status: 'FROZEN' }
     });
+    // A restored member must opt in again. Keep explicit refusals in place.
+    await tx.memberOutreach.updateMany({ where: { memberId: id, consent: 'OPTED_IN' },
+      data: { consent: 'UNKNOWN', consentAt: null, consentSource: null, evidenceRef: null,
+        updatedBy: request.user.id, revision: { increment: 1 } } });
     await memberAudit(tx, request, 'member-deactivate', 'member', id,
       { ...memberState(before), cards }, { ...memberState(updatedMember), cards: cards.map(card => ({ id: card.id, status: 'FROZEN' })) });
     return updatedMember;
@@ -348,6 +352,8 @@ export default async function (fastify, opts) {
       await tx.wechatMockBinding.deleteMany({ where: { memberId: id } });
       await tx.wechatMockGrant.deleteMany({ where: { memberId: id } });
       await tx.wechatMockTicket.deleteMany({ where: { memberId: id } });
+      await tx.memberOutreach.deleteMany({ where: { memberId: id } });
+      await tx.aiCall.updateMany({ where: { memberId: id }, data: { memberId: null } });
       const anonymized = await tx.member.update({ where: { id }, data: {
         name: `已删除会员-${id.slice(-8)}`, phone: null, gender: 'UNKNOWN', birthday: null,
         notes: null, externalId: null, classification: null, openingBalanceNotes: null,

@@ -8,6 +8,8 @@ datasource db {
 }
 
 model Member {
+  outreach MemberOutreach?
+  aiCalls  AiCall[]
   id                     String                @id
   externalId             String?               @unique @db.VarChar(64)
   classification         String?               @db.VarChar(100)
@@ -645,4 +647,79 @@ model WechatMockOutbox {
   completedAt   DateTime?
 
   @@index([status, createdAt])
+}
+
+enum WechatContactConsent {
+  UNKNOWN
+  OPTED_IN
+  OPTED_OUT
+}
+
+enum AiCallKind {
+  COPY
+  POSTER
+}
+
+enum AiCallState {
+  RESERVED
+  PENDING
+  SUCCEEDED
+  FAILED
+  UNKNOWN
+  LOCAL
+}
+
+model MemberOutreach {
+  memberId       String               @id
+  member         Member               @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  consent        WechatContactConsent @default(UNKNOWN)
+  consentAt      DateTime?
+  consentSource  String?              @db.VarChar(32)
+  evidenceRef    String?              @db.VarChar(128)
+  noticeVersion  String?              @db.VarChar(24)
+  updatedBy      String
+  lastSentAt     DateTime?
+  lastReplyAt    DateTime?
+  lastRedSentAt  DateTime?
+  silentCount    Int                  @default(0)
+  pausedUntil    DateTime?
+  revision       Int                  @default(0)
+  updatedAt      DateTime             @updatedAt
+}
+
+model AiCall {
+  id              String      @id @default(cuid())
+  requestKey      String      @unique @db.VarChar(64)
+  paramsDigest    String      @db.Char(64)
+  contextDigest   String      @db.Char(64)
+  actorId         String
+  memberId        String?
+  member          Member?     @relation(fields: [memberId], references: [id], onDelete: SetNull)
+  kind            AiCallKind
+  scene           String      @db.VarChar(32)
+  promptVersion   String      @db.VarChar(24)
+  priceVersion    String?     @db.VarChar(24)
+  model           String?     @db.VarChar(64)
+  state           AiCallState @default(RESERVED)
+  usedFallback    Boolean     @default(false)
+  providerTaskId  String?     @unique @db.VarChar(128)
+  providerReqId   String?     @db.VarChar(128)
+  inputTokens     Int?
+  outputTokens    Int?
+  imageCount      Int         @default(0)
+  reservedMicros  Int         @default(0)
+  costMicros      Int?
+  errorCode       String?     @db.VarChar(64)
+  copyCheckedAt   DateTime?
+  copiedAt        DateTime?
+  dismissedAt     DateTime?
+  sentAt          DateTime?
+  sentBy          String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([kind, createdAt])
+  @@index([memberId, sentAt])
+  @@index([state, createdAt])
+  @@index([createdAt])
 }

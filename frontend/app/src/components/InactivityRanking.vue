@@ -31,10 +31,16 @@
           <template v-else><span>上次到店：{{ date(row.lastVisitAt) }}</span><span>项目：{{ row.lastServiceName || '未记录' }} · 美容师：{{ row.lastStaffName || '未记录' }}</span></template>
         </div>
         <div class="ranking-balance"><span>有效剩余 {{ row.remainingUses }} 次 / {{ row.cardCount }} 张卡</span><el-tag v-if="row.pausedCardCount" type="warning" size="small">暂停 {{ row.pausedUses }} 次 / {{ row.pausedCardCount }} 张卡</el-tag></div>
-        <el-button class="ranking-detail-button" link type="primary" @click="openDetail(row)">查看详情</el-button>
+        <div class="ranking-actions">
+          <el-button link type="primary" @click="openDetail(row)">查看详情</el-button>
+          <el-button size="small" :type="row.tier === 'followup' ? 'primary' : 'default'" round @click="outreachRow = row">
+            {{ row.tier === 'followup' ? 'AI 回访' : '联系偏好' }}
+          </el-button>
+        </div>
       </article>
     </div>
     <el-pagination v-if="result.total" class="ranking-pagination" layout="prev, pager, next, total" :pager-count="5" :page-size="filters.pageSize" :total="result.total" :current-page="filters.page" @current-change="changePage" />
+    <OutreachDrawer v-if="outreachRow" :key="outreachRow.memberId" :row="outreachRow" @close="outreachRow = null" />
     <el-dialog v-model="detailVisible" title="会员到店详情" width="min(460px, 95vw)" @closed="detail=null">
       <div v-loading="detailLoading" class="ranking-detail">
         <template v-if="detail"><strong>{{ detail.name || detailRow?.name }}</strong><span>联系电话：{{ detail.phone || '未填写' }}</span><span>有效剩余 {{ detail.remainingUses ?? detailRow?.remainingUses }} 次 / {{ detail.cardCount ?? detailRow?.cardCount }} 张卡</span><span v-if="detailRow?.pausedCardCount">暂停卡单列：{{ detailRow.pausedUses }} 次 / {{ detailRow.pausedCardCount }} 张</span></template>
@@ -45,9 +51,11 @@
   </el-card>
 </template>
 <script setup>
+import OutreachDrawer from './OutreachDrawer.vue';
 import { onMounted, reactive, ref } from 'vue';
 import { getInactivityRanking, getInactivityDetail } from '@/api/package.js';
 import { inactivityTiers, inactivityTier } from '@/utils/packageUpgrade.js';
+const outreachRow = ref(null);
 const filters = reactive({ search: '', balance: 'all', tier: 'all', page: 1, pageSize: 20 });
 const result = reactive({ items: [], total: 0, counts: {} });
 const loading = ref(false), error = ref('');
@@ -74,6 +82,6 @@ defineExpose({ refresh: load });
 onMounted(load);
 </script>
 <style scoped>
-.ranking-heading,.ranking-person,.ranking-duration,.ranking-balance{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.ranking-heading{justify-content:space-between}.ranking-hint,.ranking-muted{color:#6b7472;font-size:13px;line-height:1.6}.ranking-hint{margin:0 0 14px}.tier-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:16px}.tier-count{display:grid;text-align:left;gap:8px;border:1px solid transparent;padding:12px;border-radius:8px;cursor:pointer;font:inherit}.tier-count span{font-size:12px}.tier-count strong{font-size:20px}.normal{background:#e7f4eb;color:#27653d}.attention{background:#fff8d5;color:#786000}.followup{background:#fff0de;color:#9b500b}.risk{background:#fce8e8;color:#9c3030}.tier-count.selected{outline:2px solid currentColor;outline-offset:1px}.ranking-filters{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}.ranking-filters>.el-input{flex:1 1 200px;min-width:0}.ranking-filters>.el-select{width:180px}.ranking-list{min-height:70px}.ranking-row{display:grid;grid-template-columns:minmax(120px,1fr) auto;gap:9px 18px;border-left:4px solid currentColor;border-bottom:1px solid #e7ece9;padding:14px;background:transparent}.ranking-person,.ranking-history,.ranking-balance{color:#33443b}.ranking-person strong{font-size:16px}.ranking-history{display:grid;gap:5px;font-size:13px}.ranking-balance{font-size:13px}.ranking-duration{justify-content:flex-end}.ranking-detail-button{justify-self:end;grid-column:2}.ranking-pagination{justify-content:flex-end;margin-top:16px;max-width:100%;overflow-x:auto}.ranking-detail{display:grid;gap:14px;min-height:65px}.el-tag.followup{--el-tag-bg-color:#fff0de;--el-tag-border-color:#efc394;--el-tag-text-color:#9b500b}
-@media(max-width:767px){.tier-counts{grid-template-columns:repeat(2,minmax(0,1fr))}.ranking-filters>.el-input{flex-basis:100%}.ranking-filters>.el-select{width:calc(50% - 5px)}.ranking-row{grid-template-columns:minmax(0,1fr);padding:12px}.ranking-duration{justify-content:flex-start}.ranking-detail-button{grid-column:1}.ranking-pagination{justify-content:flex-start}.ranking-heading{gap:10px}}
+.ranking-heading,.ranking-person,.ranking-duration,.ranking-balance{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.ranking-heading{justify-content:space-between}.ranking-hint,.ranking-muted{color:#6b7472;font-size:13px;line-height:1.6}.ranking-hint{margin:0 0 14px}.tier-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:16px}.tier-count{display:grid;text-align:left;gap:8px;border:1px solid transparent;padding:12px;border-radius:8px;cursor:pointer;font:inherit}.tier-count span{font-size:12px}.tier-count strong{font-size:20px}.normal{background:#e7f4eb;color:#27653d}.attention{background:#fff8d5;color:#786000}.followup{background:#fff0de;color:#9b500b}.risk{background:#fce8e8;color:#9c3030}.tier-count.selected{outline:2px solid currentColor;outline-offset:1px}.ranking-filters{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}.ranking-filters>.el-input{flex:1 1 200px;min-width:0}.ranking-filters>.el-select{width:180px}.ranking-list{min-height:70px}.ranking-row{display:grid;grid-template-columns:minmax(120px,1fr) auto;gap:9px 18px;border-left:4px solid currentColor;border-bottom:1px solid #e7ece9;padding:14px;background:transparent}.ranking-person,.ranking-history,.ranking-balance{color:#33443b}.ranking-person strong{font-size:16px}.ranking-history{display:grid;gap:5px;font-size:13px}.ranking-balance{font-size:13px}.ranking-duration{justify-content:flex-end}.ranking-actions{display:flex;align-items:center;justify-self:end;grid-column:2;flex-wrap:wrap}.ranking-pagination{justify-content:flex-end;margin-top:16px;max-width:100%;overflow-x:auto}.ranking-detail{display:grid;gap:14px;min-height:65px}.el-tag.followup{--el-tag-bg-color:#fff0de;--el-tag-border-color:#efc394;--el-tag-text-color:#9b500b}
+@media(max-width:767px){.tier-counts{grid-template-columns:repeat(2,minmax(0,1fr))}.ranking-filters>.el-input{flex-basis:100%}.ranking-filters>.el-select{width:calc(50% - 5px)}.ranking-row{grid-template-columns:minmax(0,1fr);padding:12px}.ranking-duration{justify-content:flex-start}.ranking-actions{grid-column:1}.ranking-pagination{justify-content:flex-start}.ranking-heading{gap:10px}}
 </style>
