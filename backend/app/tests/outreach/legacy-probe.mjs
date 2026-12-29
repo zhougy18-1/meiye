@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 const url=new URL(process.env.DATABASE_URL);
 assert.equal(url.hostname,'127.0.0.1');
+assert.equal(url.port,'13439');
 assert.equal(url.pathname,'/m77_ai_test');
 assert.equal(process.env.NODE_ENV,'test');
 assert.equal(process.env.M77_AI_ENABLED,'false');
@@ -24,6 +25,15 @@ const invoke=async(method,path,payload)=>{
 };
 let id;
 try {
+  const existing=process.env.M77_QA_MEMBER;
+  if(existing){
+    assert.match(existing,/^fixture-[a-f0-9]{8}-member$/);
+    assert.equal((await invoke('GET','/'+existing)).name,'虚构会员');
+    await invoke('DELETE','/'+existing);
+    if(process.env.M77_QA_PURGE==='1')await invoke('DELETE','/'+existing+'/purge');
+    else await invoke('POST','/'+existing+'/restore');
+    console.log('v1.0.12 changed the previously authorized synthetic profile');
+  } else {
   id=(await invoke('POST','',{name:'虚构旧版',phone:'00000000000'})).id;
   assert.equal((await invoke('GET','/'+id)).name,'虚构旧版');
   await invoke('PUT','/'+id,{name:'虚构修改',phone:'00000000000'});
@@ -35,6 +45,7 @@ try {
   await invoke('DELETE','/'+id+'/purge');
   assert.equal((await db.member.findUnique({where:{id}})).phone,null);
   console.log('v1.0.12 member create/read/update/ranking/deactivate/restore/purge OK');
+  }
 } finally {
   await app.close();
   if(id)await db.member.delete({where:{id}});

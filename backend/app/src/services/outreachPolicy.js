@@ -14,7 +14,8 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 export const subjectKey = id => hash('member|' + id);
 export const evidenceKey = ref => hash('proof|' + ref.trim().toUpperCase());
 export const canonicalPhone = raw => {
-  const phone = raw?.replace(/[\s()-]/g,'').replace(/^(?:\+86|0086)/,'');
+  const phone = raw?.normalize('NFKC').replace(/[\s()‐‑–—-]/gu,'')
+    .replace(/^(?:\+86|0086|86)(?=1[3-9]\d{9}$)/,'');
   return /^1[3-9]\d{9}$/.test(phone) ? phone : null;
 };
 // Pseudonymous, not anonymous. Keep these stable matching keys server-side.
@@ -24,6 +25,8 @@ export const contactKey = member => {
 };
 export const pendingWhere = { kind:'COPY', sentAt:null, dismissedAt:null, copyCheckedAt:{not:null} };
 export async function lockPolicy(tx) {
+  // A missing seed must never reopen the store. This is a current write, not a snapshot.
+  await tx.$executeRaw`INSERT INTO OutreachPolicy (id) VALUES (1) ON DUPLICATE KEY UPDATE id=1`;
   const rows = await tx.$queryRaw`SELECT id FROM OutreachPolicy WHERE id = 1 FOR UPDATE`;
   if (!rows.length) throw httpError(503,'回访设置异常，请停止联系并线下登记拒收');
 }
@@ -33,7 +36,9 @@ export async function lockMember(tx,id) {
   await tx.$queryRaw`SELECT id FROM Member WHERE id = ${id} FOR UPDATE`;
 }
 export async function readPolicy(db) {
-  return db.outreachPolicy.findUniqueOrThrow({where:{id:1}});
+  // Keep the refusal and reconciliation UI accessible even before a missing row is repaired.
+  return (await db.outreachPolicy.findUnique({where:{id:1}})) ??
+    {id:1,enabled:false,modelEnabled:false,revision:0};
 }
 export async function setPolicy(db,req,configured) {
   const { enabled,modelEnabled,revision } = req.body;
@@ -66,7 +71,7 @@ export async function queue(db, actor) {
     const member = row.member?.status==='ACTIVE' && contactKey(row.member)===row.contactKey ? row.member : null;
     return { id:row.id, own:row.actorId===actor.id, at:row.copiedAt || row.copyCheckedAt,
       copied:!!row.copiedAt, memberId:member?.id || null, name:member?.name || '档案已变更或已清除',
-      phoneLast4:member?.phone?.slice(-4) || '' };
+      phoneLast4:canonicalPhone(member?.phone)?.slice(-4) || '' };
   })};
 }
 

@@ -9,10 +9,10 @@ export const digest = value => createHash('sha256').update(JSON.stringify(value)
 
 // Only ordinary, non-sensitive service wording may appear in customer-facing copy.
 // No free-form notes, plan labels, raw service descriptions or customer details.
-function publicName(name) {
-  const label = name?.trim();
-  return label && label.length <= 20 && /^(?:面部|水润|基础|深层|清洁|舒缓|补水|保湿|滋润|焕亮|温和|日常|水润透亮|深度|润泽|舒润|补湿|滋养|舒适|柔润|焕新|舒压|亮泽|洁净|洁面|修护|轻柔|放松|水氧|清透|亮肤|水光感|水漾|莹润|润肤|净肤|嫩肤|清润|锁水|精华|香氛|肩颈|手部|眼部|护理|管理|体验|小气泡|SPA)+$/u.test(label)
-    ? label : null;
+function publicName(service, snapshot) {
+  const label = service?.outreachApprovedName;
+  if (!label || label !== service.name || snapshot !== label) return null;
+  return /^[\p{Script=Han}A-Za-z0-9（）()· ]{1,20}$/u.test(label) ? label : null;
 }
 
 export function resolveVisitContext(member, services, now) {
@@ -48,14 +48,14 @@ export function resolveVisitContext(member, services, now) {
   const [first, second] = [...counts].sort((a,b) => b[1]-a[1]);
   const average = recent.length >= 3 ? Math.round((recent[0]-recent.at(-1))/(recent.length-1)) : null;
   const frequent = average && first?.[1] >= 2 && first[1] !== second?.[1]
-    ? publicName(services.get(first[0])?.name) : null;
-  const restricted=/私密|乳房|生殖|阴道|妇科|腋下|胸部|臀部|痤疮|皮炎|过敏|病症|病史|医疗|治疗|问题肌|敏感肌|祛痘|产后/;
-  const sensitive=latest.some(v=>restricted.test(v.name||'') || restricted.test(services.get(v.serviceId)?.name||''));
+    ? publicName(services.get(first[0]), services.get(first[0])?.name) : null;
+  // A single unknown or renamed service makes the whole visit date-only.
+  const sensitive=latest.some(v=>!publicName(services.get(v.serviceId),v.name));
   const options = [];
   for (const id of new Set(latest.map(v => v.serviceId).filter(Boolean))) {
     const rows = latest.filter(v => v.serviceId === id);
     const current = services.get(id);
-    const name = publicName(rows[0].name);
+    const name = publicName(current,rows[0].name);
     if (!name || !current || rows.some(row => row.name !== name)) continue;
     const hasUses = current.status === 'AVAILABLE' && current.name === name &&
       member.packageHoldings.some(card => card.serviceIdSnapshot === id &&
@@ -116,12 +116,13 @@ export async function outreachContext(tx, memberId, actor, now, { lock = false, 
     throw httpError(404, '会员不可用');
   const serviceIds = [...new Set([...member.packageHoldings.map(c => c.serviceIdSnapshot),
     ...member.transactions.flatMap(t => t.items.map(i => i.serviceId))].filter(Boolean))];
-  const services = await tx.service.findMany({ where: { id: { in: serviceIds } }, select: { id: true, name: true, status: true } });
+  const services = await tx.service.findMany({ where: { id: { in: serviceIds } }, orderBy:{id:"asc"}, select: { id: true, name: true, status: true, outreachApprovedName:true } });
   const visit = resolveVisitContext(member, new Map(services.map(s => [s.id,s])), now);
   const { pref, sentCount, unresolved, limited } = await contactHistory(tx,member,visit,now,ignoreId);
   // Bind a separate, narrow consent to this visit and this member only.
   const limitedKey=visit.sensitive ? digest(['visit',member.id,visit.lastVisitAt,member.outreach?.grantId,
-    member.transactions.map(t=>t.id),member.packageHoldings.flatMap(c=>c.usages.map(u=>u.id))]) : null;
+    services,member.transactions.map(t=>[t.id,t.items]),member.packageHoldings.map(c=>[
+      c.serviceIdSnapshot,c.serviceNameSnapshot,c.usages.map(u=>[u.id,u.usedAt])])]) : null;
   const limitedApproved=Boolean(limitedKey && limited?.subjectKey===limitedKey && pref.consent==='OPTED_IN');
   const policy = await readPolicy(tx);
   const summary = await sendSummary(tx,ignoreId);
@@ -130,7 +131,11 @@ export async function outreachContext(tx, memberId, actor, now, { lock = false, 
     (visit.sensitive && !limitedApproved && '这次到店需单独同意，仅可用日期做通用回访') ||
     (!policy.enabled && '老板尚未开启本店回访') || (!summary.remaining && '全店今日微信回访名额已用完，请先核对待回标') || null;
   const snapshot = digest([member,visit,pref,policy.revision,limitedApproved]);
-  return { memberId, name: member.name, phoneLast4: member.phone?.slice(-4) || '', ...visit, snapshot, reason, eligible: !reason,
+  const visibleVisit=visit.sensitive ? {
+    sensitive:true, daysAbsent:visit.daysAbsent, lastVisitAt:visit.lastVisitAt,
+    tier:visit.tier,neverVisited:visit.neverVisited,options:[],defaultServiceId:null,frequent:null
+  } : visit;
+  return { memberId, name: member.name, phoneLast4: canonicalPhone(member.phone)?.slice(-4) || '', ...visibleVisit, snapshot, reason, eligible: !reason,
     ...(lock && {contactKey:contactKey(member), modelEnabled:policy.modelEnabled}),
     consent: pref.consent, revision: pref.revision || 0, pausedUntil: pref.pausedUntil,
     canRegister: !!canonicalPhone(member.phone) && member.status === 'ACTIVE',

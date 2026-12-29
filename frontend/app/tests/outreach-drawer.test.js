@@ -32,7 +32,11 @@ const stub = data(`
   export const useUserStore=()=>({userRole:globalThis.drawTest.role||'MANAGER'});
   export const ElMessage={success(){}}, ElMessageBox={confirm:async()=>true};
   export const getOutreach=()=>globalThis.drawTest.ctx;
-  export const markCopy=(_,action)=>globalThis.drawTest.events.push(action);
+  export const markCopy=(_,action,reason)=>{
+    if(globalThis.drawTest.lost)throw Error('offline');
+    globalThis.drawTest.reason=reason;
+    globalThis.drawTest.events.push(action);
+  };
   export const checkCopy=()=>globalThis.drawTest.check();
   export const generateCopy=async()=>({id:'test', source:'local',template:'上次做的{{SERVICE}}，还舒服吗？'});
   export const getAiUsage=async()=>({policy:{revision:2}}), setPreference=async()=>({});
@@ -78,7 +82,7 @@ async function mount(t,check,role) {
   await click('生成回访文案');
   byText('el-checkbox','已核实').props['onUpdate:modelValue'](true);
   await nextTick();
-  return { click, calls, byText };
+  return { click, calls, byText, draft:()=>flatten(root).find(el=>el.props.type==='textarea') };
 }
 test('Vue 抽屉生成后复核、复制、手动确认分别执行',async t=>{
   const {click,calls}=await mount(t,()=>globalThis.drawTest.events.push('check'));
@@ -121,4 +125,45 @@ test('老板可补登微信实际结果，开启本店回访不连带启用模�
   await click('老板补登已发');
   await click('开启本店回访');
   assert.deepEqual(calls,['RECONCILE_SENT',{enabled:true,modelEnabled:false,revision:2}]);
+});
+
+test('弱网复核中连续点击只发送一次，超时不复制并提示核实待回标',async t=>{
+  const gate=Promise.withResolvers();
+  const {byText,calls}=await mount(t,()=>{globalThis.drawTest.events.push('check');return gate.promise;});
+  const action=byText('el-button','复核并复制').props.onClick;
+  const first=action();await action();
+  assert.deepEqual(calls,['check']);
+  gate.reject(Error('timeout'));await first;await nextTick();
+  assert.deepEqual(calls,['check']);
+  assert.ok(byText('el-button','重新核对'));
+});
+test('复制写入后回执丢失，清空草稿并阻止继续点发送',async t=>{
+  const {click,calls,byText,draft}=await mount(t,()=>globalThis.drawTest.events.push('check'));
+  globalThis.drawTest.lost=true;
+  await click('复核并复制');
+  assert.equal(calls.length,2);
+  assert.equal(draft(),undefined);
+  assert.ok(!byText('el-button','我已手动发送'));
+  assert.ok(byText('el-button','重新核对'));
+});
+test('复制失败仅在人工确认未发后释放，并提交原因',async t=>{
+  const {click,calls}=await mount(t,()=>globalThis.drawTest.events.push('check'));
+  navigator.clipboard.writeText=async()=>{throw Error('denied');};
+  await click('复核并复制');
+  assert.deepEqual(calls,['check']);
+  await click('复制失败，核实未发送');
+  assert.equal(globalThis.drawTest.reason,'COPY_FAILED');
+  assert.deepEqual(calls,['check','DISMISS']);
+});
+test('手改后原勾选失效，擅改项目即使重新勾选也不能复制',async t=>{
+  const {byText,draft}=await mount(t,()=>{});
+  const input=draft().props;
+  input['onUpdate:modelValue'](input.modelValue.replace('水润补水护理','个性项目'));
+  input.onInput();
+  await nextTick();
+  const agree=byText('el-checkbox','已核实');
+  assert.equal(agree.props.modelValue,false);
+  agree.props['onUpdate:modelValue'](true);
+  await nextTick();
+  assert.ok(byText('el-button','复核并复制').props.disabled);
 });

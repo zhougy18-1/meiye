@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -9,11 +10,13 @@ import memberRoutes from '../../src/routes/members.js';
 import outreachRoutes from '../../src/routes/outreach.js';
 import { enforceShopAccess } from '../../src/utils/shopAccess.js';
 import { fallback } from '../../src/services/outreachWriter.js';
-import { NOTICE, SCOPE } from '../../src/services/outreachPolicy.js';
+import { NOTICE, SCOPE, contactHistory, RESPONSE_WINDOW } from '../../src/services/outreachPolicy.js';
+import { shopTodayRange } from '../../src/utils/shopTime.js';
 import { DAY } from '../../src/services/outreachContext.js';
 
 const url = new URL(process.env.DATABASE_URL);
 assert.equal(url.hostname,'127.0.0.1');
+if(process.env.M77_REAL_MYSQL8==='1')assert.equal(url.port,'13439');
 assert.equal(url.pathname,'/m77_ai_test');
 assert.equal(process.env.NODE_ENV,'test');
 assert.equal(process.env.M77_AI_ENABLED,'false');
@@ -39,11 +42,13 @@ const draft = async (data={}, role='ADMIN') => api('POST','/copy',{
   memberId, requestKey: randomUUID(), tone: 'natural', snapshot: (await read()).body.snapshot,
   serviceId, ...data },role);
 const check = (id, role='ADMIN', extra={}) => api('POST','/copy/'+id+'/check',{ serviceId, staff:false, uses:true,...extra },role);
-const event = (id,action,role='ADMIN') => api('POST','/copy/'+id+'/event',{ action },role);
+const event = (id,action,role='ADMIN') => api('POST','/copy/'+id+'/event',{ action,...(action==='DISMISS' && {reason:'CHECKED_UNSENT'}) },role);
 const ok = r => { assert.equal(r.status,200,JSON.stringify(r.body)); return r.body; };
 async function clear() {
   await db.outreachConsentEvent.deleteMany({where:{recordedBy:{startsWith:prefix}}});
   await db.transaction.deleteMany({where:{memberId:otherId}});
+  await db.transaction.deleteMany({where:{id:prefix,memberId:null}});
+  await db.appointment.deleteMany({where:{id:prefix,memberId:null}});
   await db.member.deleteMany({where:{id:otherId}});
   await db.actionLog.deleteMany({where:{actorId:{startsWith:prefix}}});
   await db.aiCall.deleteMany({where:{actorId:{startsWith:prefix}}});
@@ -58,7 +63,7 @@ async function clear() {
   await db.member.deleteMany({where:{id:memberId}});
 }
 before(async () => {
-  await db.outreachPolicy.update({where:{id:1},data:{enabled:true,modelEnabled:true}});
+  await db.outreachPolicy.update({where:{id:1},data:{enabled:true,modelEnabled:false}});
   app.decorate('authenticate', async (req,reply) => {
     const role = req.headers['x-test-role'];
     if (role === 'ANON') return reply.code(401).send({message:'未登录'});
@@ -71,7 +76,14 @@ before(async () => {
   });
   app.register(transactionRoutes,{prefix:'/api/transactions'});
   app.register(memberRoutes,{prefix:'/api/members'});
-  app.register(outreachRoutes,{prefix:'/api/ai', db, writer:async tone=>{
+  // Only this in-memory test double sees a simulated writer. The actual switch stays off.
+  const simulated=db.$extends({query:{outreachPolicy:{
+    async findUnique({args,query}){
+      const policy=await query(args);
+      return policy && {...policy,modelEnabled:policy.enabled && mode!=='local'};
+    }
+  }}});
+  app.register(outreachRoutes,{prefix:'/api/ai', db:simulated, writer:async tone=>{
     calls.push(tone);
     if (typeof mode === 'function') await mode();
     if(mode === 'timeout') throw new Error('do not log');
@@ -84,7 +96,7 @@ beforeEach(async()=>{
   calls=[];mode='ok';
   await clear();
   await db.member.create({data:{id:memberId,name:'虚构会员',notes:'不得外传',phone,registrationDate:past(200)}});
-  await db.service.create({data:{id:serviceId,name:'水润补水护理',standardPrice:20}});
+  await db.service.create({data:{id:serviceId,name:'水润补水护理',outreachApprovedName:'水润补水护理',standardPrice:20}});
   await db.packagePlan.create({data:{id:planId,serviceId,name:prefix,totalUses:12,price:100,createdBy:prefix}});
   await db.packageHolding.create({data:{id:prefix,memberId,planId,serviceIdSnapshot:serviceId,serviceNameSnapshot:'水润补水护理',planActiveSnapshot:true,
     planName:'不可用作项目名',status:'ACTIVE',remainingUses:5,totalUses:12,paidAmount:100,paymentMethod:'CASH',createdBy:prefix,createdByName:'虚构',requestKey:prefix}});
@@ -244,6 +256,12 @@ test('生成期间重复请求不再调用，撤回授权后不返回草稿',asy
   const first=draft({requestKey});
   await Promise.race([started.promise,first.then(()=>assert.fail('未进入模拟模型'))]);
   try {
+    if(process.env.M77_REAL_MYSQL8==='1'){
+      await db.$transaction(async tx=>{
+        await tx.$queryRaw`SELECT id FROM OutreachPolicy WHERE id=1 FOR UPDATE NOWAIT`;
+        await tx.$queryRaw`SELECT id FROM Member WHERE id=${memberId} FOR UPDATE NOWAIT`;
+      });
+    }
     const replay=ok(await draft({requestKey}));
     assert.equal(replay.state,'RESERVED');
     assert.equal(replay.replay,true);
@@ -435,11 +453,12 @@ test('关闭回访不阻止拒收，切开关留审计，旧页不能覆写，�
   assert.equal((await check(c.id)).status,409);assert.equal((await draft()).status,409);
   ok(await consent('STOP',1,'MANAGER'));
   assert.equal(ok(await read()).consent,'OPTED_OUT');
+  mode='local';
   const local=ok(await update(off.revision,true,false));
   ok(await consent('ALLOW',2,'ADMIN',memberId,{consentedAt:new Date().toISOString()}));
   assert.equal(ok(await draft()).source,'local');
   assert.equal(calls.length,1);
-  ok(await update(local.revision,true,true));
+  ok(await update(local.revision,true,false));
   assert.equal(await db.actionLog.count({where:{actorId:actor('ADMIN'),path:'business:outreach-policy'}}),3);
 });
 
@@ -456,7 +475,7 @@ if(process.env.M77_REAL_MYSQL8==='1'){
     const q=ok(await api('GET','/pending'));
     assert.equal(q.pending,1);
     ok(await event(q.items[0].id,'DISMISS'));
-    await db.member.create({data:{id:otherId,name:'虚构同号',phone}});
+    await db.member.create({data:{id:otherId,name:'虚构同号',phone:'＋８６（１３９）００００－０００１'}});
     ok(await consent('ALLOW',0,'ADMIN',otherId));
     await db.transaction.create({data:{id:prefix,memberId:otherId,transactionTime:past(36),
       transactionType:'NORMAL',totalAmount:20,actualPaidAmount:20,discountAmount:0,
@@ -480,6 +499,7 @@ test('受限服务须另行同意，仅以本次日期通用回访，撤回后�
   ok(await consent('ALLOW',0,'ADMIN',memberId,{evidenceRef:'normal-'+prefix.slice(-8)}));
   const blocked=ok(await read());
   assert.equal(blocked.sensitive,true);
+  for(const field of ['remainingUses','hasRemaining','average','visitDays'])assert.ok(!(field in blocked));
   assert.equal(blocked.frequent,null);assert.deepEqual(blocked.options,[]);
   assert.ok(!JSON.stringify(blocked).includes('私密护理'));
   assert.equal((await draft({serviceId:undefined})).status,409);
@@ -549,7 +569,8 @@ test('会员接口换号再改回、停用再恢复，均不能复活原有授�
   const prefs=await db.memberOutreach.findUniqueOrThrow({where:{memberId}});
   assert.equal(prefs.evidenceRef,null);
   assert.equal(prefs.grantId,null);
-  ok(await consent('ALLOW',prefs.revision));
+  assert.equal((await consent('ALLOW',prefs.revision)).status,409);
+  ok(await consent('ALLOW',prefs.revision,'ADMIN',memberId,{consentedAt:new Date().toISOString()}));
   await update({status:'INACTIVE'});
   await update({status:'ACTIVE'});
   assert.equal(ok(await read()).consent,'UNKNOWN');
@@ -570,4 +591,209 @@ test('受限项目单独同意不能复用到下一次到店记录',async()=>{
   assert.equal((await check(old.id,'ADMIN',{uses:false,serviceId:undefined})).status,409);
   assert.equal((await draft({serviceId:undefined})).status,409);
   assert.equal(calls.length,1);
+});
+
+test('复核跨日未回执仍占位，核实未发须记录操作人和固定原因，重试不能篡改',async()=>{
+  ok(await consent());
+  const c=ok(await draft({},'MANAGER'));
+  ok(await check(c.id,'MANAGER'));
+  const release=reason=>api('POST','/copy/'+c.id+'/event',{action:'DISMISS',reason});
+  assert.equal((await release()).status,400);
+  assert.equal((await release('自由文字')).status,400);
+  await db.aiCall.update({where:{id:c.id},data:{copyCheckedAt:past(1)}});
+  const before=ok(await api('GET','/pending'));
+  assert.deepEqual([before.sent,before.pending,before.remaining],[0,1,4]);
+  assert.equal((await draft()).status,409);
+  ok(await release('COPY_FAILED'));ok(await release('COPY_FAILED'));
+  assert.equal((await release('CHECKED_UNSENT')).status,409);
+  const [r]=await find();
+  assert.equal(r.dismissedBy,actor('ADMIN'));
+  assert.equal(r.dismissReason,'COPY_FAILED');
+  assert.ok(r.dismissedAt && !r.copiedAt && !r.sentAt);
+  assert.equal(ok(await api('GET','/pending')).remaining,5);
+  const next=ok(await draft());ok(await check(next.id));ok(await event(next.id,'COPIED'));
+  assert.equal((await api('POST','/copy/'+next.id+'/event',{action:'DISMISS',reason:'COPY_FAILED'})).status,409);
+  ok(await event(next.id,'DISMISS'));
+});
+
+test('已复核后撤回阻止复制回执，关闭开关仍可核实释放',async()=>{
+  ok(await consent());
+  const c=ok(await draft());ok(await check(c.id));
+  ok(await consent('STOP',1,'MANAGER'));
+  assert.equal((await event(c.id,'COPIED')).status,409);
+  assert.equal((await find())[0].copiedAt,null);
+  assert.equal(ok(await api('GET','/pending')).pending,1);
+  const settings=ok(await api('GET','/usage')).policy;
+  const off=ok(await api('PATCH','/policy',{revision:settings.revision,enabled:false,modelEnabled:false}));
+  ok(await event(c.id,'DISMISS'));
+  assert.equal(ok(await api('GET','/pending')).pending,0);
+  ok(await api('PATCH','/policy',{revision:off.revision,enabled:true,modelEnabled:false}));
+});
+
+if(process.env.M77_REAL_MYSQL8==='1'){
+  test('门店设置行丢失后并发写入只补建关闭行，仍可拒收',async()=>{
+    ok(await consent());const c=ok(await draft());
+    await db.outreachPolicy.delete({where:{id:1}});
+    assert.equal(ok(await api('GET','/pending')).enabled,false);
+    assert.equal(ok(await read()).eligible,false);
+    const [result,stop]=await Promise.all([check(c.id),consent('STOP',1,'MANAGER')]);
+    assert.equal(result.status,409);ok(stop);
+    const policies=await db.outreachPolicy.findMany();
+    assert.equal(policies.length,1);
+    assert.ok(!policies[0].enabled && !policies[0].modelEnabled);
+    assert.equal(ok(await read()).consent,'OPTED_OUT');
+    await db.outreachPolicy.update({where:{id:1},data:{enabled:true}});
+  });
+  test('同一请求并发生成只有一次执行，停用与复核、清除与回标并发均可收敛',async()=>{
+    ok(await consent());
+    const requestKey=randomUUID();
+    const results=await Promise.all([draft({requestKey}),draft({requestKey}),draft({requestKey})]);
+    assert.equal(new Set(results.map(r=>ok(r).id)).size,1);
+    assert.equal(calls.length,1);
+    const id=results[0].body.id;
+    const remove=(path='')=>app.inject({method:'DELETE',url:'/api/members/'+memberId+path,headers:{'x-test-role':'ADMIN'}});
+    const [checked,deleted]=await Promise.all([check(id),remove()]);
+    assert.equal(deleted.statusCode,200);
+    assert.ok([200,404].includes(checked.status));
+    const [purge,receipt]=await Promise.all([remove('/purge'),event(id,'COPIED')]);
+    assert.equal(purge.statusCode,200);
+    assert.ok([403,404,409].includes(receipt.status));
+    const [r]=await find();
+    assert.equal(r.memberId,null);assert.equal(r.copiedAt,null);
+    if(r.copyCheckedAt)ok(await event(id,'DISMISS'));
+    assert.equal(ok(await api('GET','/pending')).pending,0);
+  });
+  test('项目改名后改回不能恢复白名单，单独授权不能复用到另一快照',async()=>{
+    ok(await consent());
+    const c=ok(await draft());
+    for(const name of ['未核实项目','水润补水护理'])await db.service.update({where:{id:serviceId},data:{name}});
+    const ctx=ok(await read());
+    assert.equal(ctx.sensitive,true);assert.deepEqual(ctx.options,[]);
+    assert.equal((await check(c.id)).status,409);
+    ok(await consent('ALLOW_LIMITED',1,'ADMIN',memberId,{visitCheck:ctx.snapshot,
+      noticeVersion:'wechat-limited-v1',consentedAt:new Date().toISOString()}));
+    assert.equal(ok(await read()).limitedApproved,true);
+    await db.packageHolding.update({where:{id:prefix},data:{serviceNameSnapshot:'未核实新项目'}});
+    assert.equal(ok(await read()).limitedApproved,false);
+  });
+
+  if(process.env.M77_OLD_APP)test('旧版注销恢复后再升级须重新同意，旧版清除不残留回访明文',async()=>{
+    const legacy=purge=>{
+      execFileSync(process.execPath,['--import','tsx',process.cwd()+'/tests/outreach/legacy-probe.mjs'],{
+        cwd:process.env.M77_OLD_APP,env:{...process.env,M77_QA_MEMBER:memberId,M77_QA_PURGE:purge?'1':'0'},stdio:'inherit'});
+      execFileSync('node_modules/.bin/prisma',['migrate','deploy'],{stdio:'pipe'});
+    };
+    const ref='proof-'+prefix;
+    ok(await consent('ALLOW',0,'ADMIN',memberId,{evidenceRef:ref}));
+    const call=ok(await draft());legacy(false);
+    const restored=ok(await read());
+    assert.equal(restored.consent,'UNKNOWN');assert.equal(restored.eligible,false);
+    assert.equal((await check(call.id)).status,409);
+    assert.equal((await consent('ALLOW',restored.revision,'ADMIN',memberId,{consentedAt:past(1).toISOString()})).status,409);
+    assert.equal((await consent('ALLOW',restored.revision,'ADMIN',memberId,{evidenceRef:ref,consentedAt:new Date().toISOString()})).status,409);
+    ok(await consent('ALLOW',restored.revision,'ADMIN',memberId,{consentedAt:new Date().toISOString()}));
+    ok(await consent('STOP',0,'MANAGER'));
+    legacy(true);
+    assert.equal(await db.memberOutreach.count({where:{memberId}}),0);
+    const records=await find();
+    assert.equal(records.length,1);assert.equal(records[0].memberId,null);
+    const events=await db.outreachConsentEvent.findMany({where:{recordedBy:{startsWith:prefix}}});
+    assert.equal(events.filter(e=>e.action==='STOP').length,1);
+    const raw=JSON.stringify([events,records]);
+    for(const term of [ref,memberId,'小美','虚构会员','水润补水护理','不得外传',phone])assert.ok(!raw.includes(term));
+    const profile=await db.member.findUniqueOrThrow({where:{id:memberId}});
+    assert.equal(profile.phone,null);assert.equal(profile.notes,null);
+    assert.match(profile.name,/^已删除会员-/);
+    await db.member.create({data:{id:otherId,name:'虚构新档',phone:'+86 139-0000-0001'}});
+    assert.equal(ok(await read(otherId)).consent,'OPTED_OUT');
+  });
+}
+
+if(process.env.M77_REAL_MYSQL8==='1'){
+  test('复制回执与同号拒收并发，拒收后重试不能再收到可发回执',async()=>{
+    await db.member.create({data:{id:otherId,name:'虚构同号',phone:'86 139 0000 0001'}});
+    ok(await consent());
+    const c=ok(await draft());ok(await check(c.id));
+    const [receipt,stop]=await Promise.all([event(c.id,'COPIED'),consent('STOP',0,'MANAGER',otherId)]);
+    ok(stop);
+    assert.ok([200,409].includes(receipt.status));
+    assert.equal(ok(await read()).consent,'OPTED_OUT');
+    assert.equal((await event(c.id,'COPIED')).status,409);
+    assert.equal(ok(await api('GET','/pending')).pending,1);
+    ok(await event(c.id,'DISMISS'));
+    const [row]=await find();assert.equal(row.sentAt,null);
+    assert.equal(!!row.copiedAt,receipt.status===200);
+  });
+  test('等待门店锁期间发生的拒收应在拿锁后读到，不能沿用等待前快照',async()=>{
+    ok(await consent());
+    const c=ok(await draft());
+    const entered=Promise.withResolvers(),release=Promise.withResolvers();
+    const writer=db.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT id FROM OutreachPolicy WHERE id=1 FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM Member WHERE id=${memberId} FOR UPDATE`;
+      await tx.memberOutreach.update({where:{memberId},data:{consent:'OPTED_OUT',grantId:null}});
+      entered.resolve();
+      await release.promise;
+    });
+    await Promise.race([entered.promise,writer]);
+    const attempt=check(c.id);
+    try {
+      let waiting=false;
+      for(let n=0;n<50 && !waiting;n++){
+        const [info]=await db.$queryRaw`SELECT COUNT(*) AS n FROM performance_schema.data_lock_waits w
+          JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID=w.REQUESTING_ENGINE_LOCK_ID
+          WHERE l.OBJECT_SCHEMA=DATABASE() AND LOWER(l.OBJECT_NAME)='outreachpolicy'`;
+        waiting=Number(info.n)>0;
+        if(!waiting)await new Promise(resolve=>setTimeout(resolve,10));
+      }
+      assert.ok(waiting,'Expected overlapping InnoDB row locks on the shop setting');
+    }finally{release.resolve();await writer;}
+    const blocked=await attempt;
+    assert.equal(blocked.status,409);assert.match(blocked.body.message,/拒收/);
+    assert.equal((await find())[0].copyCheckedAt,null);
+  });
+}
+
+test('48 小时按已发登记时间算，差 1 毫秒不计，按北京时间午夜切换日额',async()=>{
+  ok(await consent());
+  const a=ok(await draft()),b=ok(await draft());
+  const {start}=shopTodayRange();
+  await db.aiCall.update({where:{id:a.id},data:{copyCheckedAt:past(5),copiedAt:past(5),sentAt:start}});
+  await db.aiCall.update({where:{id:b.id},data:{memberId:null,contactKey:null,sentAt:new Date(+start-1)}});
+  const summary=ok(await api('GET','/pending'));
+  assert.equal(summary.sent,1);
+  const profile=await db.member.findUniqueOrThrow({where:{id:memberId},include:{outreach:true}});
+  for(const delta of [-1,0,1]){
+    const {pref}=await contactHistory(db,profile,{},new Date(+start+RESPONSE_WINDOW+delta));
+    assert.equal(pref.silentCount,delta<0?0:1);
+  }
+});
+test('清除核查分离回访残留与旧版业务快照，收银预约及审计需另定保留做法',async()=>{
+  const evidenceRef='QA-clear-check';
+  ok(await consent('ALLOW',0,'ADMIN',memberId,{evidenceRef}));
+  const c=ok(await draft());ok(await check(c.id));
+  ok(await consent('STOP',1,'MANAGER'));
+  await db.appointment.create({data:{id:prefix,memberId,customerName:'虚构',customerPhone:phone,
+    appointmentTime:past(38),status:'CONFIRMED'}});
+  await db.transaction.create({data:{id:prefix,memberId,transactionTime:past(38),transactionType:'NORMAL',
+    totalAmount:20,actualPaidAmount:20,discountAmount:0,paymentMethod:'CASH'}});
+  for(const path of ['','/purge']){
+    const res=await app.inject({method:'DELETE',url:'/api/members/'+memberId+path,headers:{'x-test-role':'ADMIN'}});
+    assert.equal(res.statusCode,200);
+  }
+  const appointment=await db.appointment.findUniqueOrThrow({where:{id:prefix}});
+  const sale=await db.transaction.findUniqueOrThrow({where:{id:prefix}});
+  assert.equal(appointment.memberId,null);assert.equal(sale.memberId,null);
+  // Characterize the inherited retention boundary. Report newly removed fields as well.
+  console.log('Legacy snapshots retain name (sale/appointment), appointment phone:',
+    sale.customerName==='虚构会员',appointment.customerName==='虚构会员',appointment.customerPhone===phone);
+  const audit=await db.actionLog.findMany({where:{actorId:{startsWith:prefix}}});
+  console.log('Legacy audit contains member name:',JSON.stringify(audit).includes('虚构会员'));
+  const events=await db.outreachConsentEvent.findMany({where:{recordedBy:{startsWith:prefix}}});
+  const calls=await find();
+  assert.equal(calls[0].memberId,null);
+  assert.equal(await db.memberOutreach.count({where:{memberId}}),0);
+  const data=JSON.stringify([events,calls,ok(await api('GET','/pending')),audit.filter(a=>a.targetType==='outreach')]);
+  for(const term of ['虚构会员',evidenceRef,phone,'小美','水润补水护理','不得外传'])assert.ok(!data.includes(term));
+  ok(await event(c.id,'DISMISS'));
 });

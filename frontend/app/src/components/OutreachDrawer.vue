@@ -13,14 +13,14 @@
             <strong>{{ ctx.neverVisited ? '无到店记录' : ctx.daysAbsent + ' 天未到店' }}</strong>
             <span>{{ ctx.lastVisitAt ? '上次到店 ' + date(ctx.lastVisitAt) : '待核实' }}</span>
           </div>
-          <div class="line"><span>全部有效余次</span><b>{{ ctx.remainingUses }} 次</b></div>
+          <div v-if="!ctx.sensitive" class="line"><span>全部有效余次</span><b>{{ ctx.remainingUses }} 次</b></div>
           <div class="line"><span>常做项目</span><b>{{ ctx.frequent || '暂无明确记录' }}</b></div>
-          <div class="line"><span>平均间隔 · {{ ctx.visitDays }} 个到店日</span><b>{{ ctx.average ? ctx.average + ' 天' : '样本不足' }}</b></div>
+          <div v-if="!ctx.sensitive" class="line"><span>平均间隔 · {{ ctx.visitDays }} 个到店日</span><b>{{ ctx.average ? ctx.average + ' 天' : '样本不足' }}</b></div>
           <div class="line"><span>上次手动发送</span><b>{{ date(ctx.lastSentAt) }}</b></div>
           <div class="line"><span>连续未回复</span><b>{{ ctx.silentCount || 0 }} 次</b></div>
-          <small>每次标记发送满 48 小时才计未回。连续两次后暂停，收到真实回复请登记。</small>
+          <small>试算时，从登记已发开始，满 48 小时才计未回。连续两次后暂停，收到真实回复请登记。</small>
           <div class="line"><span>微信回访授权</span><b>{{ consentLabel }}</b></div>
-          <small v-if="ctx.average && ctx.daysAbsent < ctx.average">还没到平时的到店间隔，建议暂缓联系。</small>
+          <small v-if="!ctx.sensitive && ctx.average && ctx.daysAbsent < ctx.average">还没到平时的到店间隔，建议暂缓联系。</small>
         </div>
         <el-alert v-if="ctx.reason" type="warning" :title="ctx.reason" :closable="false" />
         <template v-if="ctx.pending">
@@ -45,9 +45,11 @@
             <small v-if="ctx.options.length > 1">上次有多项服务，请核对后只选一项。</small>
             <small v-else-if="!ctx.options.length">没有可安全引用的名称，已用通用称呼。</small>
             <small v-else-if="selected">{{ date(selected.at) }} · {{ selected.source }}记录。请核对项目与会员。</small>
-            <div class="inputs">
-              <el-input v-model="options.address" placeholder="客户称呼（可选）" :maxlength="8" :disabled="locked" />
-              <el-input v-model="options.sender" placeholder="你的称呼（可选）" :maxlength="8" :disabled="locked" />
+            <div v-if="!ctx.sensitive" class="inputs">
+              <el-select v-model="options.address" placeholder="客户称呼（可选）" clearable :disabled="locked">
+                <el-option v-for="label in ['姐姐','女士']" :key="label" :value="label" :label="label" />
+              </el-select>
+              <el-checkbox v-model="options.sign" :disabled="locked">署名{{ admin ? '负责人' : '店长' }}</el-checkbox>
             </div>
             <div class="actions">
               <el-checkbox v-model="options.uses" :disabled="locked || !selected?.hasUses">提醒对应项目余次</el-checkbox>
@@ -65,27 +67,28 @@
           </div>
           <div v-if="draft" class="group draft" @copy="blockUnverified" @cut="blockUnverified">
             <small v-if="ctx.sensitive">本次只提供通用文案，不可手动增加项目详情。</small>
-            <small v-else>不要补写敏感项目、未经核实的余次、功效或优惠。手动修改后须再次确认。</small>
+            <small v-else>允许把“你好”改成“您好”或“你好呀”，也可调整标点和换行。改后请重新核对。</small>
             <div class="line">
               <strong>{{ draft.source === 'model' ? 'AI 草稿' : '门店固定模板' }}</strong>
               <el-button v-if="edited && !checked" link type="primary" @click="restore">恢复自动文案</el-button>
             </div>
             <small v-if="draft.reason">{{ draft.reason === 'LIMIT' ? '已达费用或次数限制' : '模型暂不可用或返回异常' }}，已改用门店模板。</small>
-            <small v-if="edited">手动编辑中，请勿添加未核实的项目、权益或活动。恢复自动文案后可重新选择项目。</small>
+            <small v-if="edited">手动编辑中。恢复自动文案后可重新选择项目。</small>
             <el-input v-model="body" type="textarea" :rows="5" :maxlength="220" :readonly="!!checked || busy || ctx.sensitive"
               aria-label="回访草稿" @input="edited = true" />
             <small v-if="issue" class="danger">{{ issue }}</small>
             <template v-if="!checked">
               <el-checkbox v-model="reviewed">已核实微信对象、上次项目和授权，无待处理的预约或投诉</el-checkbox>
               <el-button type="primary" :disabled="!!issue || !reviewed || busy" @click="run(copy)">复核并复制</el-button>
-              <small>只复制到剪贴板。请自行前往微信发送，回来登记结果。</small>
+              <small>复核通过即占一个名额。复制失败也要核实未发才能释放。请自行微信发送并回标。</small>
             </template>
             <template v-else>
-              <strong>{{ copied ? '已复制，请自行发送' : '系统未能写入剪贴板，请长按上方文字复制后手动确认' }}</strong>
+              <strong>{{ copied ? '已复制，请自行发送' : '复制未确认，名额已保留。可长按手动复制并登记，或核实未发后释放' }}</strong>
               <div class="actions">
                 <el-button v-if="!copied" @click="run(recordCopy)">我已手动复制</el-button>
                 <el-button v-if="copied" type="primary" @click="resolve(draft.id,'SENT_MANUALLY')">我已手动发送</el-button>
-                <el-button @click="resolve(draft.id,'DISMISS')">未发送</el-button>
+                <el-button v-if="!copied" @click="resolve(draft.id,'DISMISS','COPY_FAILED')">复制失败，核实未发送</el-button>
+                <el-button @click="resolve(draft.id,'DISMISS')">确认未发送</el-button>
               </div>
             </template>
           </div>
@@ -131,7 +134,7 @@ import { useMediaQuery } from '@vueuse/core';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useUserStore } from '@/stores/user';
 import { getOutreach, setPreference, generateCopy, checkCopy, markCopy, getAiUsage } from '@/api/outreach';
-import { composeMessage, messageIssue, verifiedClipboard } from '@/utils/outreach';
+import { composeMessage, editedMessageIssue, verifiedClipboard } from '@/utils/outreach';
 import config from '@/config/app';
 
 const props = defineProps({ row: { type: Object, required: true } });
@@ -146,14 +149,14 @@ const draft = ref(null), serviceId = ref(''), body = ref(''), tone = ref('natura
 const source = ref(''), evidenceRef = ref('');
 const consentedAt=ref(null), scopeChecked=ref(false), staffRelay=ref(false);
 const edited = ref(false), reviewed = ref(false), checked = ref(false), copied = ref(false);
-const options = reactive({ uses: false, staff: false, days: false, address: '', sender: '' });
+const options = reactive({ uses: false, staff: false, days: false, address: '', sign: false });
 const locked = computed(() => edited.value || checked.value || busy.value);
 const selected = computed(() => ctx.value?.options.find(item => item.id === serviceId.value));
 const consentLabel = computed(() => ({ OPTED_IN: '已同意', UNKNOWN: '待核实', OPTED_OUT: '已拒收' })[ctx.value?.consent]);
-const issue = computed(() => body.value.includes(config.brandName) ? messageIssue(body.value) : '请保留真实门店名称');
+const issue = computed(() => body.value.includes(config.brandName) ? editedMessageIssue(body.value, automatic.value, ctx.value?.sensitive) : '请保留真实门店名称');
 const date = value => value ? new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '暂无';
 const automatic = computed(() => draft.value ? composeMessage(draft.value.template, selected.value,
-  { ...options, daysAbsent: ctx.value.daysAbsent }, config.brandName) : '');
+  { ...options, sender: options.sign ? (admin ? '负责人' : '店长') : '', daysAbsent: ctx.value.daysAbsent }, config.brandName) : '');
 watch(automatic, value => { if (!edited.value && !checked.value) body.value = value; });
 watch(body, () => { reviewed.value = false; });
 let active = true;
@@ -165,7 +168,8 @@ function blockUnverified(e) {
   if (!checked.value || busy.value) { e.preventDefault(); ElMessage.warning('请先复核并复制'); }
 }
 function resetInputs() {
-  evidenceRef.value = source.value = options.address = options.sender = '';
+  evidenceRef.value = source.value = options.address = '';
+  options.sign=false;
   consentedAt.value=null;
   scopeChecked.value=staffRelay.value=options.days=false;
 }
@@ -229,8 +233,13 @@ async function copy() {
   if (!reviewed.value || issue.value) return;
   const text=body.value;
   const wrote=await verifiedClipboard(text,async()=>{
-    await checkCopy(draft.value.id,{uses:options.uses,staff:options.staff,
-      ...(serviceId.value && {serviceId:serviceId.value})});
+    try {
+      await checkCopy(draft.value.id,{uses:options.uses,staff:options.staff,
+        ...(serviceId.value && {serviceId:serviceId.value})});
+    } catch(err) {
+      if(err.response?.status && err.response.status<500)throw err;
+      throw new Error('复核结果未确认，请勿发送。刷新待回标清单，核实是否已占名额。',{cause:err});
+    }
     if (!active || body.value!==text) throw new Error('草稿已变化，请在待回标清单核对结果');
     checked.value=true;
   });
@@ -241,10 +250,10 @@ async function recordCopy() {
   catch { throw new Error('复制回执未确认，先不要发送。请在待回标清单核对微信记录。'); }
   copied.value = true;
 }
-async function resolve(id, action) {
-  if (!await confirm(action === 'DISMISS' ? '已核对微信，确认这条消息没有发送？' : '确认已在微信手动发出？系统只登记结果。')) return;
+async function resolve(id, action, reason) {
+  if (!await confirm(action === 'DISMISS' ? '已核对微信，确认没有发送并释放名额？' : '确认已手动发出？按登记当天计数，从现在开始计算间隔和未回复时间。')) return;
   await run(async () => {
-    await markCopy(id, action);
+    await markCopy(id, action, action==='DISMISS' ? reason || 'CHECKED_UNSENT' : undefined);
     ElMessage.success('已登记');
     await refresh();
   });

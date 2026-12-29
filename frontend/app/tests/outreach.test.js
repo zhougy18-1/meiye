@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { composeMessage, messageIssue, verifiedClipboard } from '../src/utils/outreach.js';
+import { editedMessageIssue, composeMessage, messageIssue, verifiedClipboard } from '../src/utils/outreach.js';
 
 const template = '上次做的{{SERVICE}}，还舒服吗？';
 const selected = { name:'水润补水护理', hasUses:true, staff:'小美' };
@@ -56,4 +56,21 @@ test('受限容器拒绝读取剪贴板能力时仍先复核，绝不报告复�
   await assert.rejects(verifiedClipboard('虚构文本',async()=>{throw Error('拒收')},blocked,class Item {}),/拒收/);
   for(const label of ['祛痘','问题肌','产后护理','敏感肌'])
     assert.ok(messageIssue(composeMessage(template,selected,{},brand)+label));
+});
+
+test('手改仅允许问候和标点，不能新增未分类项目、虚构次卡和营销用语',()=>{
+  const text=composeMessage(template,selected,{},brand);
+  assert.equal(editedMessageIssue(text.replace('你好，','您好，\n'),text,false),'');
+  for(const replacement of ['痘肌平衡修复','护理','送你体验卡','次卡还有可用次数','特别护理']){
+    assert.ok(editedMessageIssue(text.replace(selected.name,replacement),text,false));
+  }
+  assert.ok(editedMessageIssue(text+'多做一次吧',text,false));
+  assert.ok(editedMessageIssue(text.replace('你好','您好'),text,true));
+});
+test('异步复核拒绝时 ClipboardItem 不能读取正文',async()=>{
+  let payload;
+  class Item {constructor(parts){payload=parts['text/plain'];}}
+  await assert.rejects(verifiedClipboard('虚构文案',async()=>{throw Error('停止联系');},
+    {write:async()=>{await payload;}},Item),/停止联系/);
+  await assert.rejects(payload,/停止联系/);
 });

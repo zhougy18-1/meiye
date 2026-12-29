@@ -10,10 +10,20 @@ export function composeMessage(template, selected, options, brand) {
   return greeting + detail + staff + body + reminder + '\n直接回复这条微信就能联系我。不想再收提醒，跟我说一声就好。';
 }
 
+// Keep all factual content and opt-out text intact. The browser never posts the draft.
+export function editedMessageIssue(text, original, sensitive) {
+  if (text===original) return messageIssue(text);
+  const normalize=value=>value.replace(/[\n ，。！？～]/gu,'');
+  const variants=[original,original.replace('你好，','您好，'),original.replace('你好，','你好呀，')];
+  if (sensitive || !variants.some(value=>normalize(value)===normalize(text)))
+    return '请保留原文事实，只可调整问候语、标点和换行。需要修改项目请恢复自动文案。';
+  return messageIssue(text);
+}
+
 export function messageIssue(text) {
   if (!text.trim() || text.length > 220 || /[{}<>]|https?:|1\d{10}/i.test(text)) return '请检查文案长度、占位符或联系方式';
   if (!text.includes('回复') || !text.includes('不想再收提醒')) return '请保留联系方式和拒收说明';
-  if (/私密|乳房|生殖|阴道|妇科|腋下|胸部|臀部|痤疮|皮炎|过敏|病症|病史|医疗|问题肌|敏感肌|祛痘|产后|治疗|诊断|根治|医美|见效|疗效|永久|保证|仅剩|限时|优惠|赠送|已预留|[0-9一二三四五六七八九十]+\s*(次|元|折)/.test(text))
+  if (/私密|乳房|生殖|阴道|妇科|腋下|胸部|臀部|痘肌|粉刺|痤疮|皮炎|过敏|病症|病史|医疗|问题肌|敏感肌|祛痘|产后|治疗|诊断|根治|医美|见效|疗效|永久|保证|仅剩|限时|优惠|赠送|已预留|[0-9一二三四五六七八九十]+\s*(次|元|折)/.test(text))
     return '请去掉敏感项目、医疗、效果承诺、促销或具体权益数字';
   return '';
 }

@@ -1,5 +1,6 @@
 //backend/app/src/routes/members.js
 
+import { lockMember } from '../services/outreachPolicy.js';
 import prisma from '../db/prisma.js';
 import { generateId, generateUniqueId } from '../utils/id.js';
 import Decimal from 'decimal.js';
@@ -248,7 +249,7 @@ export default async function (fastify, opts) {
     }
 
     const updatedMember = await prisma.$transaction(async tx => {
-    await tx.$queryRaw`SELECT id FROM Member WHERE id = ${id} FOR UPDATE`;
+    await lockMember(tx,id);
     const before = await tx.member.findUnique({ where: { id } });
     const updated = await tx.member.update({
         where: { id },
@@ -285,7 +286,7 @@ export default async function (fastify, opts) {
     const { id } = request.params;
 
     const outcome = await prisma.$transaction(async tx => {
-    await tx.$queryRaw`SELECT id FROM Member WHERE id = ${id} FOR UPDATE`;
+    await lockMember(tx,id);
     const before = await tx.member.findUnique({ where: { id } });
     const activeCards = await tx.card.findMany({
       where: { memberId: id, status: 'ACTIVE', balance: { gt: 0 } }
@@ -317,7 +318,7 @@ export default async function (fastify, opts) {
     return { message: '会员已注销' };
   });
 
-  // --- 物理删除 (高风险，仅ADMIN可用) ---
+  // --- 清除主档资料，保留历史业务记录 (仅 ADMIN) ---
   fastify.delete('/:id/purge', { onRequest: [fastify.authenticate, fastify.hasRole('ADMIN')] }, async (request, reply) => {
     const { id } = request.params;
     
@@ -333,7 +334,7 @@ export default async function (fastify, opts) {
     }
 
     await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM Member WHERE id = ${id} FOR UPDATE`;
+      await lockMember(tx,id);
       const lockedMember = await tx.member.findUnique({ where: { id } });
       if (!lockedMember || lockedMember.status !== 'DELETED') throw httpError(409, '会员状态已变化，请刷新后重试');
       // 1. 保存会员姓名到交易/预约快照，然后解除可选关联
@@ -341,7 +342,7 @@ export default async function (fastify, opts) {
         where: { memberId: id },
         data: { 
           memberId: null,
-          customerName: member.name  // 保存会员姓名
+          customerName: lockedMember.name  // 保存会员姓名
         }
       });
       // 2. 保存会员姓名到预约记录，然后解除关联
@@ -349,7 +350,7 @@ export default async function (fastify, opts) {
         where: { memberId: id },
         data: { 
           memberId: null,
-          customerName: member.name  // 保存会员姓名到现有字段
+          customerName: lockedMember.name  // 保存会员姓名到现有字段
         }
       });
       // 套餐持有记录、短信台账和审计有 Restrict 引用，不能硬删会员。清除个人识别信息，冻结卡片，保留财务链。
@@ -367,13 +368,13 @@ export default async function (fastify, opts) {
       await memberAudit(tx, request, 'member-purge', 'member', id, memberState(lockedMember), { ...memberState(anonymized), anonymized: true, historicalRecordsPreserved: true });
     });
 
-    return { message: '会员个人信息已清除，历史收银/扣次/预约记录已保留。' };
+    return { message: '会员主档及回访凭证已清除。收银、预约和审计可能保留姓名，预约可能保留电话。扣次、拒收及频控记录保留。' };
   });
 
   // 仅老板可恢复已注销会员；恢复只改变账户状态，不恢复已清除的个人信息。
   fastify.post('/:id/restore', { onRequest: [fastify.authenticate, fastify.hasRole('ADMIN')], schema: { params: idParam } }, async (request, reply) => {
     const restored = await prisma.$transaction(async tx => {
-      await tx.$queryRaw`SELECT id FROM Member WHERE id = ${request.params.id} FOR UPDATE`;
+      await lockMember(tx,request.params.id);
       const before = await tx.member.findUnique({ where: { id: request.params.id } });
       if (!before) return null;
       if (before.status !== 'DELETED') throw httpError(400, '仅已注销会员可以恢复');

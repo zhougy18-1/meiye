@@ -22,7 +22,8 @@ const draft = object({
   requestKey: { type: 'string', pattern: '^[a-zA-Z0-9_-]{16,64}$' }
 }, ['memberId','tone','snapshot','requestKey']);
 const check = object({ serviceId: id, uses: { type: 'boolean' }, staff: { type: 'boolean' } }, ['uses','staff']);
-const event = object({ action: { enum: ['COPIED','DISMISS','SENT_MANUALLY','RECONCILE_SENT'] } });
+const event = object({ action: { enum: ['COPIED','DISMISS','SENT_MANUALLY','RECONCILE_SENT'] },
+  reason:{enum:['COPY_FAILED','CHECKED_UNSENT']} },['action']);
 
 export default async function outreachRoutes(app, options) {
   const db = options.db || (await import('../db/prisma.js')).default;

@@ -13,6 +13,7 @@
         <el-button v-if="queue.enabled && (usage.configured || usage.policy.modelEnabled)" size="small"
           @click="change(true,!usage.policy.modelEnabled)">{{ usage.policy.modelEnabled?'关闭外部模型':'启用外部模型' }}</el-button>
       </div>
+      <small>按北京时间登记当天全店合计。复核通过即占位，跨天不自动释放。复制失败请先核对微信，漏记已发由老板补登。</small>
       <small v-if="!queue.enabled">本店回访未开启。仍可核对历史记录、登记拒收。</small>
       <details v-if="queue.items.length" open>
         <summary>待回标清单 · 请核对实际微信记录，跨日继续占用名额</summary>
@@ -24,6 +25,7 @@
           <div class="row">
             <el-button v-if="row.memberId" link type="primary" @click="$emit('open',row)">核对会员</el-button>
             <template v-if="admin || (row.own && row.memberId)">
+              <el-button v-if="!row.copied" size="small" @click="resolve(row,'DISMISS','COPY_FAILED')">复制失败且未发</el-button>
               <el-button size="small" @click="resolve(row,'DISMISS')">核实未发</el-button>
               <el-button v-if="row.copied || admin" size="small" @click="resolve(row,row.copied?'SENT_MANUALLY':'RECONCILE_SENT')">
                 {{ row.copied?'登记已发':'老板补登已发' }}
@@ -65,9 +67,9 @@ async function change(enabled,modelEnabled) {
     enabled?'仅使用本地模板进行回访，继续吗？':'停止新的回访生成和复制，历史回标及拒收仍可登记。继续吗？'))return;
   await refresh(()=>setPolicy({enabled,modelEnabled,revision}));
 }
-async function resolve(row,action) {
+async function resolve(row,action,reason) {
   if(!await confirm(action==='DISMISS'?'已核对微信，确认没有发送并释放占用？':'已核对微信实际发出记录？此次仅登记，并从现在开始计算间隔。'))return;
-  await refresh(()=>markCopy(row.id,action));
+  await refresh(()=>markCopy(row.id,action,action==='DISMISS' ? reason || 'CHECKED_UNSENT' : undefined));
 }
 defineExpose({refresh});
 onMounted(refresh);

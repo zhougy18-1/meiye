@@ -80,6 +80,8 @@ model CardType {
 }
 
 model Service {
+  // Only an exact, owner-reviewed label may be quoted.
+  outreachApprovedName String? @db.VarChar(64)
   id               String             @id
   name             String             @unique
   standardPrice    Decimal            @db.Decimal(10, 2)
@@ -670,6 +672,7 @@ enum AiCallState {
 }
 
 model MemberOutreach {
+  reverifyAfter  DateTime?
   grantId        Int?
   memberId       String               @id
   member         Member               @relation(fields: [memberId], references: [id], onDelete: Cascade)
@@ -715,6 +718,8 @@ model AiCall {
   copyCheckedAt   DateTime?
   copiedAt        DateTime?
   dismissedAt     DateTime?
+  dismissedBy     String?
+  dismissReason   String?     @db.VarChar(32)
   sentAt          DateTime?
   sentBy          String?
   createdAt       DateTime    @default(now())

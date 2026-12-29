@@ -40,8 +40,8 @@ export async function updatePreference(db, req) {
     if (allow) {
       if (member.status!=='ACTIVE' || !canonicalPhone(member.phone)) throw httpError(409,'请先核实会员身份和联系电话');
       if (consentCheck!==digest([member.id,member.phone,member.name,history.consent,pref?.revision])) throw stale();
-      if (Date.parse(consentedAt)>+now || Date.parse(consentedAt)<=Math.max(+history.stop?.happenedAt||0,+pref?.consentAt||0))
-        throw httpError(409,'须填写真实的同意时间，重新同意必须晚于上次拒收或授权');
+      if (Date.parse(consentedAt)>+now || Date.parse(consentedAt)<=Math.max(+history.stop?.happenedAt||0,+pref?.consentAt||0,+pref?.reverifyAfter||0))
+        throw httpError(409,'须填写真实的同意时间，重新同意必须晚于上次拒收、授权或档案变更');
       if (limited) {
         const ctx=await outreachContext(tx,memberId,actor,now,{forConsent:true});
         if (history.consent!=='OPTED_IN' || !ctx.sensitive || ctx.snapshot!==req.body.visitCheck ||
@@ -134,7 +134,11 @@ export async function generateCopy(db, req, writer) {
     if (body) { template = body; source = 'model'; }
     reason = meta.errorCode;
   }
-  const selected = ctxService(await outreachContext(db, memberId, req.user, new Date()), snapshot, serviceId);
+  // Recheck under fresh locks after the writer has finished, even for a local fallback.
+  const selected = await db.$transaction(async tx => {
+    const current=await outreachContext(tx,memberId,req.user,new Date(),{lock:true});
+    return ctxService(current,snapshot,serviceId);
+  });
   return { id: row.id, template, source, reason: reason || null, body: template.replace('{{SERVICE}}', selected?.name || '护理') };
 }
 
@@ -159,8 +163,11 @@ export async function copyAction(db, req, action) {
     if ((row.actorId !== actor.id || !memberId) && !(actor.role === 'ADMIN' && ['DISMISS','SENT_MANUALLY','RECONCILE_SENT'].includes(action)))
       throw httpError(403,'不能操作其他人的草稿');
     if (action==='RECONCILE_SENT' && actor.role!=='ADMIN') throw httpError(403,'请老板核对实际微信记录');
+    const reason=req.body.reason;
+    if (action==='DISMISS' ? !['COPY_FAILED','CHECKED_UNSENT'].includes(reason) : reason!==undefined)
+      throw httpError(400,'请核实未发原因');
     if (row.sentAt || row.dismissedAt) {
-      if ((row.sentAt && action === 'SENT_MANUALLY') || (row.dismissedAt && action === 'DISMISS')) return { ok: true };
+      if ((row.sentAt && action === 'SENT_MANUALLY') || (row.dismissedAt && action === 'DISMISS' && row.dismissReason===reason)) return { ok: true };
       throw stale();
     }
     const now = new Date();
@@ -176,14 +183,15 @@ export async function copyAction(db, req, action) {
       await mark({ copyCheckedAt: now });
     } else if (action === 'DISMISS') {
       if (!row.copyCheckedAt) throw stale();
-      await mark({ dismissedAt: now });
+      if (reason==='COPY_FAILED' && row.copiedAt) throw httpError(409,'已有复制回执，请核对实际发送结果');
+      await mark({ dismissedAt:now, dismissedBy:actor.id, dismissReason:reason });
       await audit(tx,req,'DISMISS',id,null,null);
     } else {
       if (!row.copyCheckedAt) throw stale();
       if (action === 'COPIED') {
-        if (row.copiedAt) return { ok: true };
         eligible(ctx, row.contextDigest);
         if (now - row.copyCheckedAt > 600000) throw stale();
+        if (row.copiedAt) return { ok: true };
         await mark({ copiedAt: now });
       } else {
         const reconcile = action==='RECONCILE_SENT' && !row.copiedAt && actor.role==='ADMIN';

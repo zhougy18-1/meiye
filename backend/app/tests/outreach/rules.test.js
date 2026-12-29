@@ -1,3 +1,5 @@
+import { MENU } from '../../scripts/import-m77-menu.js';
+import { canonicalPhone,contactKey } from '../../src/services/outreachPolicy.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {resolveVisitContext, getOutreachEligibility, DAY} from '../../src/services/outreachContext.js';
@@ -5,7 +7,7 @@ import {createWriter, fallback, validateBody} from '../../src/services/outreachW
 const now = new Date('2026-12-29T02:00:00Z');
 const past = n => new Date(+now - n * DAY);
 const active = {status:'ACTIVE', registrationDate:past(100), packageHoldings:[], transactions:[]};
-const catalog = new Map([['a',{name:'水润补水护理',status:'AVAILABLE'}],['b',{name:'深层清洁',status:'AVAILABLE'}]]);
+const catalog = new Map([['a',{name:'水润补水护理',outreachApprovedName:'水润补水护理',status:'AVAILABLE'}],['b',{name:'深层清洁',outreachApprovedName:'深层清洁',status:'AVAILABLE'}]]);
 const card = (id,days,extra={})=>({
   status:'ACTIVE',serviceIdSnapshot:id,serviceNameSnapshot:catalog.get(id).name,remainingUses:5,planActiveSnapshot:true,
   usages:days.map(n=>({usedAt:past(n),quantity:3,staffName:'小美'})),...extra
@@ -42,7 +44,7 @@ test('常做项目和上次不同，不能错配另一项目次卡，停用项�
 });
 test('现金项目需要核对，旧名称与现名冲突不能默认引用或加权益',()=>{
   const row=context([card('a',[38],{serviceNameSnapshot:'面部清洁'})]);
-  assert.equal(row.defaultServiceId,null);assert.ok(row.options[0].confirm);assert.ok(!row.options[0].hasUses);
+  assert.equal(row.defaultServiceId,null);assert.ok(row.sensitive);assert.deepEqual(row.options,[]);
   const sale=context([],[{transactionType:'NORMAL',transactionTime:past(40),items:[{serviceId:'a',service:catalog.get('a')}]}]);
   assert.equal(sale.options[0].name,'水润补水护理');assert.equal(sale.defaultServiceId,null);
 });
@@ -113,4 +115,27 @@ test('北京时间跨日恰到31、60和61天，已作废交易与反扣次均�
   }
   const refunded=context([card('a',[37],{status:'REFUNDED',remainingUses:0})]);
   assert.equal(refunded.daysAbsent,37);assert.equal(refunded.options[0].hasUses,false);
+});
+
+test('门店价目表 12 项未分类均按敏感处理，含旧关键词漏掉的痘肌项目',()=>{
+  assert.equal(MENU.length,12);
+  for(const {name} of MENU){
+    const services=new Map(catalog).set('x',{name,status:'AVAILABLE'});
+    const item={...card('a',[38]),serviceIdSnapshot:'x',serviceNameSnapshot:name};
+    for(const packageHoldings of [[item],[item,card('b',[38])]]){
+      const v=resolveVisitContext({...active,packageHoldings},services,now);
+      assert.equal(v.sensitive,true,name);
+      assert.deepEqual(v.options,[]);assert.equal(v.defaultServiceId,null);
+      assert.equal(v.frequent,null);
+    }
+  }
+});
+test('大陆手机号标准化，格式变体共用拒收与频控，无效号码隔离',()=>{
+  const key=contactKey({phone:'13900000001'});
+  for(const phone of ['＋８６（１３９）００００－０００１','0086 13900000001','86139-0000-0001','139–0000–0001']){
+    assert.equal(canonicalPhone(phone),'13900000001');
+    assert.equal(contactKey({phone}),key);
+  }
+  for(const phone of [null,'00000000000','13900000001转2','+86139000000011','+861390000000x'])assert.equal(canonicalPhone(phone),null);
+  assert.notEqual(contactKey({id:'a'}),contactKey({id:'b'}));
 });
