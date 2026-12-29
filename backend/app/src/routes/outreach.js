@@ -1,3 +1,4 @@
+import { queue, setPolicy, readPolicy } from '../services/outreachPolicy.js';
 import { outreachContext } from '../services/outreachContext.js';
 import { createWriter } from '../services/outreachWriter.js';
 import { copyAction, generateCopy, updatePreference, usageSummary } from '../services/outreach.js';
@@ -7,8 +8,12 @@ const object = (properties, required = Object.keys(properties)) =>
   ({ type: 'object', properties, required, additionalProperties: false });
 const callParams = object({ id });
 const preferences = object({
-  action: { enum: ['ALLOW','STOP','PAUSE','REPLY'] }, revision: { type: 'integer', minimum: 0 },
-  source: { enum: ['IN_STORE','WECHAT'] },
+  action: { enum: ['ALLOW','ALLOW_LIMITED','STOP_LIMITED','STOP','PAUSE','REPLY'] }, revision: { type: 'integer', minimum: 0 },
+  source: { enum: ['IN_STORE','WECHAT','DIRECT','STAFF_RELAY'] },
+  noticeVersion: {enum:['wechat-v2','wechat-limited-v1']},
+  visitCheck:{type:'string',pattern:'^[a-f0-9]{64}$'},
+  consentCheck:{type:'string',pattern:'^[a-f0-9]{64}$'},
+  consentedAt:{type:'string',format:'date-time'},
   evidenceRef: { type: 'string', pattern: '^[A-Za-z0-9_-]{3,64}$' }
 }, ['action','revision']);
 const draft = object({
@@ -17,7 +22,7 @@ const draft = object({
   requestKey: { type: 'string', pattern: '^[a-zA-Z0-9_-]{16,64}$' }
 }, ['memberId','tone','snapshot','requestKey']);
 const check = object({ serviceId: id, uses: { type: 'boolean' }, staff: { type: 'boolean' } }, ['uses','staff']);
-const event = object({ action: { enum: ['COPIED','DISMISS','SENT_MANUALLY'] } });
+const event = object({ action: { enum: ['COPIED','DISMISS','SENT_MANUALLY','RECONCILE_SENT'] } });
 
 export default async function outreachRoutes(app, options) {
   const db = options.db || (await import('../db/prisma.js')).default;
@@ -25,6 +30,7 @@ export default async function outreachRoutes(app, options) {
   app.addHook('onRequest', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     if (!request.user && await app.authenticate(request, reply) !== true) return;
+    if (!request.user?.id) return reply.code(401).send({message:'需要登录'});
     if (!['ADMIN','MANAGER'].includes(request.user.role)) return reply.code(403).send({ message: '无回访权限' });
   });
   // Reject extra keys before Fastify's default validator can silently discard them.
@@ -52,8 +58,13 @@ export default async function outreachRoutes(app, options) {
     request => copyAction(db, request, 'CHECK'));
   app.post('/copy/:id/event', { schema: { params: callParams, body: event } },
     request => copyAction(db, request, request.body.action));
+  app.get('/pending', request => queue(db,request.user));
+  app.patch('/policy', {schema:{body:object({enabled:{type:'boolean'},modelEnabled:{type:'boolean'},
+    revision:{type:'integer',minimum:0}})}}, request=>setPolicy(db,request,!!writer));
   app.get('/usage', async (request, reply) => {
     if (request.user.role !== 'ADMIN') return reply.code(403).send({ message: '仅老板可查看用量' });
-    return { ...await usageSummary(db), enabled: !!writer };
+    const policy=await readPolicy(db);
+    return { ...await usageSummary(db), enabled: !!writer && policy.enabled && policy.modelEnabled,
+      configured:!!writer,policy };
   });
 }

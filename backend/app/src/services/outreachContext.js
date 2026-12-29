@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { rankMemberInactivity } from './memberInactivity.js';
 import { httpError } from '../utils/httpError.js';
 
-export const DAY = 86400000;
+import { DAY, contactHistory, lockMember, readPolicy, sendSummary, contactKey, canonicalPhone } from './outreachPolicy.js';
+export { DAY };
 const day = date => Math.floor((+date + 8 * 3600000) / DAY);
 export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -48,6 +49,8 @@ export function resolveVisitContext(member, services, now) {
   const average = recent.length >= 3 ? Math.round((recent[0]-recent.at(-1))/(recent.length-1)) : null;
   const frequent = average && first?.[1] >= 2 && first[1] !== second?.[1]
     ? publicName(services.get(first[0])?.name) : null;
+  const restricted=/私密|乳房|生殖|阴道|妇科|腋下|胸部|臀部|痤疮|皮炎|过敏|病症|病史|医疗|治疗|问题肌|敏感肌|祛痘|产后/;
+  const sensitive=latest.some(v=>restricted.test(v.name||'') || restricted.test(services.get(v.serviceId)?.name||''));
   const options = [];
   for (const id of new Set(latest.map(v => v.serviceId).filter(Boolean))) {
     const rows = latest.filter(v => v.serviceId === id);
@@ -67,10 +70,10 @@ export function resolveVisitContext(member, services, now) {
   const definite = options.length === 1 && !options[0].confirm &&
     latest.every(v => v.serviceId === options[0].id) &&
     new Set(latest.map(v => v.appointmentId).filter(Boolean)).size <= 1;
-  return { daysAbsent: rank.daysAbsent, lastVisitAt: rank.lastVisitAt, tier: rank.tier,
+  return { sensitive, daysAbsent: rank.daysAbsent, lastVisitAt: rank.lastVisitAt, tier: rank.tier,
     neverVisited: rank.neverVisited, pausedOnly: !rank.hasRemaining && rank.pausedCardCount > 0,
-    hasRemaining: rank.hasRemaining, remainingUses: rank.remainingUses, average, frequent, visitDays: recent.length,
-    options, defaultServiceId: definite ? options[0].id : null };
+    hasRemaining: rank.hasRemaining, remainingUses: rank.remainingUses, average, frequent:sensitive?null:frequent, visitDays: recent.length,
+    options:sensitive?[]:options, defaultServiceId: definite && !sensitive ? options[0].id : null };
 }
 
 export function getOutreachEligibility({ status, visit, pref, booked, sentCount, unresolved }, now) {
@@ -90,8 +93,11 @@ export function getOutreachEligibility({ status, visit, pref, booked, sentCount,
   return null;
 }
 
-export async function outreachContext(tx, memberId, actor, now, { lock = false, ignoreId } = {}) {
-  if (lock) await tx.$queryRaw`SELECT id FROM Member WHERE id = ${memberId} FOR UPDATE`;
+export async function outreachContext(tx, memberId, actor, now, { lock = false, ignoreId, forConsent=false } = {}) {
+  if (lock) {
+    await lockMember(tx,memberId);
+    now = new Date();
+  }
   const member = await tx.member.findUnique({ where: { id: memberId }, select: {
     id: true, name: true, phone: true, status: true, registrationDate: true, outreach: true,
     appointments: { where: { deletedAt: null, status: { in: ['PENDING','CONFIRMED','ARRIVED','IN_SERVICE','COMPLETED'] } },
@@ -112,18 +118,25 @@ export async function outreachContext(tx, memberId, actor, now, { lock = false, 
     ...member.transactions.flatMap(t => t.items.map(i => i.serviceId))].filter(Boolean))];
   const services = await tx.service.findMany({ where: { id: { in: serviceIds } }, select: { id: true, name: true, status: true } });
   const visit = resolveVisitContext(member, new Map(services.map(s => [s.id,s])), now);
-  const pref = member.outreach;
-  const sentCount = await tx.aiCall.count({ where: { memberId, kind: 'COPY', sentAt: { gt: new Date(+now-30*DAY) } } });
-  const unresolved = await tx.aiCall.findFirst({ where: { memberId, kind: 'COPY', sentAt: null, dismissedAt: null,
-    ...(ignoreId && { id: { not: ignoreId } }),
-    OR: [{ copiedAt: { not: null } }, { copyCheckedAt: { gt: new Date(+now-600000) } }] },
-    orderBy: { copyCheckedAt: 'desc' }, select: { id: true, actorId: true, copiedAt: true, copyCheckedAt: true } });
+  const { pref, sentCount, unresolved, limited } = await contactHistory(tx,member,visit,now,ignoreId);
+  // Bind a separate, narrow consent to this visit and this member only.
+  const limitedKey=visit.sensitive ? digest(['visit',member.id,visit.lastVisitAt,member.outreach?.grantId,
+    member.transactions.map(t=>t.id),member.packageHoldings.flatMap(c=>c.usages.map(u=>u.id))]) : null;
+  const limitedApproved=Boolean(limitedKey && limited?.subjectKey===limitedKey && pref.consent==='OPTED_IN');
+  const policy = await readPolicy(tx);
+  const summary = await sendSummary(tx,ignoreId);
   const reason = getOutreachEligibility({ status: member.status, visit, pref, booked: member.appointments.length > 0,
-    sentCount, unresolved }, now);
-  const snapshot = digest([member, visit]);
+    sentCount, unresolved }, now) || (!canonicalPhone(member.phone) && '缺少可核实的联系电话') ||
+    (visit.sensitive && !limitedApproved && '这次到店需单独同意，仅可用日期做通用回访') ||
+    (!policy.enabled && '老板尚未开启本店回访') || (!summary.remaining && '全店今日微信回访名额已用完，请先核对待回标') || null;
+  const snapshot = digest([member,visit,pref,policy.revision,limitedApproved]);
   return { memberId, name: member.name, phoneLast4: member.phone?.slice(-4) || '', ...visit, snapshot, reason, eligible: !reason,
-    consent: pref?.consent || 'UNKNOWN', revision: pref?.revision || 0, pausedUntil: pref?.pausedUntil || null,
-    lastSentAt: pref?.lastSentAt || null, lastReplyAt: pref?.lastReplyAt || null,
-    pending: unresolved ? { id: unresolved.id, at: unresolved.copiedAt || unresolved.copyCheckedAt,
+    ...(lock && {contactKey:contactKey(member), modelEnabled:policy.modelEnabled}),
+    consent: pref.consent, revision: pref.revision || 0, pausedUntil: pref.pausedUntil,
+    canRegister: !!canonicalPhone(member.phone) && member.status === 'ACTIVE',
+    ...(actor.role==='ADMIN' && {consentCheck:digest([member.id,member.phone,member.name,pref.consent,pref.revision])}),
+    ...(forConsent && {limitedKey}), limitedApproved,
+    lastSentAt: pref.lastSentAt, lastReplyAt: pref.lastReplyAt, silentCount: pref.silentCount,
+    pending: unresolved?.memberId===member.id ? { id: unresolved.id, at: unresolved.copiedAt || unresolved.copyCheckedAt,
       own: unresolved.actorId === actor.id, copied: !!unresolved.copiedAt } : null };
 }

@@ -6,3 +6,5 @@ export const getAiUsage = () => request({ url: '/ai/usage' });
 export const generateCopy = data => request({ url: '/ai/copy', method: 'post', timeout: 15000, data });
 export const checkCopy = (id, data) => request({ url: `/ai/copy/${id}/check`, method: 'post', data });
 export const markCopy = (id, action) => request({ url: `/ai/copy/${id}/event`, method: 'post', data: { action } });
+export const getPending = () => request({url:'/ai/pending'});
+export const setPolicy = data => request({url:'/ai/policy', method:'patch', data});

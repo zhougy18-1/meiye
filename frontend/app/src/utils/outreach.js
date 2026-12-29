@@ -13,7 +13,36 @@ export function composeMessage(template, selected, options, brand) {
 export function messageIssue(text) {
   if (!text.trim() || text.length > 220 || /[{}<>]|https?:|1\d{10}/i.test(text)) return '请检查文案长度、占位符或联系方式';
   if (!text.includes('回复') || !text.includes('不想再收提醒')) return '请保留联系方式和拒收说明';
-  if (/治疗|诊断|根治|医美|见效|疗效|永久|保证|仅剩|限时|优惠|赠送|已预留|[0-9一二三四五六七八九十]+\s*(次|元|折)/.test(text))
-    return '请去掉医疗、效果承诺、促销或具体权益数字';
+  if (/私密|乳房|生殖|阴道|妇科|腋下|胸部|臀部|痤疮|皮炎|过敏|病症|病史|医疗|问题肌|敏感肌|祛痘|产后|治疗|诊断|根治|医美|见效|疗效|永久|保证|仅剩|限时|优惠|赠送|已预留|[0-9一二三四五六七八九十]+\s*(次|元|折)/.test(text))
+    return '请去掉敏感项目、医疗、效果承诺、促销或具体权益数字';
   return '';
+}
+
+// Start the native request in the tap handler. The deferred Blob is never
+// resolved with the text if the shop rejects the copy or the drawer is gone.
+export async function verifiedClipboard(text, verify, clipboard, Item) {
+  // Some embedded browsers throw even when the capability is inspected.
+  let canWriteItem=false;
+  try {
+    clipboard ??= globalThis.navigator?.clipboard;
+    Item ??= globalThis.ClipboardItem;
+    canWriteItem=Item && typeof clipboard?.write==='function';
+  } catch { clipboard=null; }
+  if (canWriteItem) {
+    const check=Promise.resolve().then(verify);
+    const blob=check.then(()=>new Blob([text],{type:'text/plain'}));
+    blob.catch(()=>{}); // A browser may reject permission without consuming the item.
+    let writing;
+    try {
+      writing=Promise.resolve(clipboard.write([new Item({'text/plain':blob})])).then(()=>true,()=>false);
+    } catch { writing=false; }
+    await check;
+    return writing;
+  }
+  await verify();
+  try {
+    if (typeof clipboard?.writeText!=='function') return false;
+    await clipboard.writeText(text);
+    return true;
+  } catch { return false; }
 }

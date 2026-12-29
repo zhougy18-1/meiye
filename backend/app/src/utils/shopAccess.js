@@ -8,6 +8,7 @@ export function isShopRole(role) {
 // will extend this list for reviewed service changes and member-card workflows.
 export function managerMayAccess(method, url) {
   const path = url.split('?')[0].replace(/\/+$/, '') || '/';
+  if (method === 'GET' && path === '/api/ai/pending') return true;
   if (method === 'GET' || method === 'PATCH') {
     if (/^\/api\/ai\/outreach\/[a-zA-Z0-9_-]+$/.test(path)) return true;
   }

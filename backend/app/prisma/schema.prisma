@@ -670,6 +670,7 @@ enum AiCallState {
 }
 
 model MemberOutreach {
+  grantId        Int?
   memberId       String               @id
   member         Member               @relation(fields: [memberId], references: [id], onDelete: Cascade)
   consent        WechatContactConsent @default(UNKNOWN)
@@ -688,6 +689,7 @@ model MemberOutreach {
 }
 
 model AiCall {
+  contactKey      String?     @db.Char(64)
   id              String      @id @default(cuid())
   requestKey      String      @unique @db.VarChar(64)
   paramsDigest    String      @db.Char(64)
@@ -720,6 +722,35 @@ model AiCall {
 
   @@index([kind, createdAt])
   @@index([memberId, sentAt])
+  @@index([contactKey, sentAt])
+  @@index([sentAt, dismissedAt, copyCheckedAt])
   @@index([state, createdAt])
   @@index([createdAt])
+}
+
+// One database per store. The seeded row doubles as the short-lived copy/quota mutex.
+model OutreachPolicy {
+  id             Int      @id
+  enabled        Boolean  @default(false)
+  modelEnabled   Boolean  @default(false)
+  revision       Int      @default(0)
+}
+
+// Append-only history. No member FK, plaintext number, name, notes or proof number.
+model OutreachConsentEvent {
+  id             Int      @id @default(autoincrement())
+  contactKey     String   @db.Char(64)
+  subjectKey     String   @db.Char(64)
+  action         String   @db.VarChar(24)
+  happenedAt     DateTime
+  recordedAt     DateTime @default(now())
+  recordedBy     String   @db.VarChar(191)
+  channel        String   @db.VarChar(20)
+  purpose        String   @db.VarChar(64)
+  noticeVersion  String   @db.VarChar(24)
+  allowedInfo    String   @db.VarChar(120)
+  source         String   @db.VarChar(32)
+  evidenceDigest String?  @unique @db.Char(64)
+
+  @@index([contactKey, action, id])
 }

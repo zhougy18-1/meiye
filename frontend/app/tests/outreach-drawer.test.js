@@ -29,13 +29,15 @@ const source=readFileSync(new URL('../src/components/OutreachDrawer.vue',import.
 const compiled=compileScript(parse(source).descriptor,{id:'unit',inlineTemplate:true}).content;
 const data = text=>'data:text/javascript;charset=utf-8,'+encodeURIComponent(text);
 const stub = data(`
-  export const useUserStore=()=>({userRole:'MANAGER'});
+  export const useUserStore=()=>({userRole:globalThis.drawTest.role||'MANAGER'});
   export const ElMessage={success(){}}, ElMessageBox={confirm:async()=>true};
   export const getOutreach=()=>globalThis.drawTest.ctx;
   export const markCopy=(_,action)=>globalThis.drawTest.events.push(action);
   export const checkCopy=()=>globalThis.drawTest.check();
   export const generateCopy=async()=>({id:'test', source:'local',template:'上次做的{{SERVICE}}，还舒服吗？'});
-  export const getAiUsage=async()=>({}), setPreference=async()=>({});
+  export const getAiUsage=async()=>({policy:{revision:2}}), setPreference=async()=>({});
+  export const getPending=async()=>globalThis.drawTest.queue;
+  export const setPolicy=async val=>globalThis.drawTest.events.push(val);
 `);
 const imports = { vue:import.meta.resolve('vue'), '@vueuse/core':import.meta.resolve('@vueuse/core'),
   '@/config/app':new URL('../src/config/app.js',import.meta.url).href,
@@ -43,15 +45,21 @@ const imports = { vue:import.meta.resolve('vue'), '@vueuse/core':import.meta.res
 const Drawer=(await import(data(compiled.replace(/from ['"]([^'"]+)['"]/g,
   (_,path)=>'from "'+(imports[path] || stub)+'"')))).default;
 
-async function mount(t,check) {
+const queueSource=readFileSync(new URL('../src/components/OutreachQueue.vue',import.meta.url),'utf8');
+const queueCode=compileScript(parse(queueSource).descriptor,{id:'queue',inlineTemplate:true}).content;
+const Queue=(await import(data(queueCode.replace(/from ['"]([^'"]+)['"]/g,
+  (_,path)=>'from "'+(imports[path] || stub)+'"')))).default;
+
+async function mount(t,check,role) {
   const calls=[];
-  globalThis.drawTest={ctx,events:calls,check};
+  globalThis.drawTest={ctx,events:calls,check,role,queue:{sent:0,limit:5,pending:1,remaining:4,enabled:false,
+    items:[{id:'x',memberId:'demo',name:'虚构顾客',own:false,copied:false,at:new Date()}]}};
   const old=Object.getOwnPropertyDescriptor(navigator,'clipboard');
   Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>calls.push(text)}});
   const root=node('root');
-  const app=renderer.createApp(Drawer,{row:{memberId:'demo',name:'虚构顾客'}});
+  const app=role?renderer.createApp(Queue):renderer.createApp(Drawer,{row:{memberId:'demo',name:'虚构顾客'}});
   app.directive('loading',{});
-  for (const tag of new Set([...source.matchAll(/<(el-[a-z-]+)/g)].map(m=>m[1])))
+  for (const tag of new Set([...(role?queueSource:source).matchAll(/<(el-[a-z-]+)/g)].map(m=>m[1])))
     app.component(tag,{inheritAttrs:false,setup:(_,c)=>()=>h(tag,c.attrs,c.slots.default?.())});
   app.mount(root);
   t.after(()=>{
@@ -66,6 +74,7 @@ async function mount(t,check) {
     await el.props.onClick();await setImmediate();await nextTick();
   };
   await setImmediate();await nextTick();
+  if(role)return {click, calls, byText};
   await click('生成回访文案');
   byText('el-checkbox','已核实').props['onUpdate:modelValue'](true);
   await nextTick();
@@ -88,17 +97,28 @@ test('复核发现会员状态变化时清空草稿，不访问剪贴板',async 
   assert.ok(byText('el-button','重新核对'));
 });
 
-test('浏览器禁止剪贴板时保留已复核文案，重试前重新查验，不能自动登记发送',async t=>{
+test('浏览器禁止剪贴板时保留已复核文案，手动复制前不记录，不能自动登记发送',async t=>{
   const {click,calls,byText}=await mount(t,()=>globalThis.drawTest.events.push('check'));
   navigator.clipboard.writeText=async()=>{throw new Error('access denied')};
   await click('复核并复制');
   assert.deepEqual(calls,['check']);
   assert.ok(!byText('el-button','我已手动发送'));
   assert.ok(byText('el-button','我已手动复制'));
-  await click('再次复制');
-  assert.deepEqual(calls,['check','check']);
+  assert.ok(!byText('el-button','再次复制'));
   await click('我已手动复制');
-  assert.deepEqual(calls,['check','check','COPIED']);
+  assert.deepEqual(calls,['check','COPIED']);
   await click('未发送');
-  assert.deepEqual(calls,['check','check','COPIED','DISMISS']);
+  assert.deepEqual(calls,['check','COPIED','DISMISS']);
+});
+
+test('待回标清单中店长无开关，也不能替同事解除待核实记录',async t=>{
+  const {byText}=await mount(t,null,'MANAGER');
+  assert.ok(byText('el-button','核对会员'));
+  for(const label of ['核实未发','老板补登已发','开启本店回访'])assert.ok(!byText('el-button',label));
+});
+test('老板可补登微信实际结果，开启本店回访不连带启用模型',async t=>{
+  const {click,calls}=await mount(t,null,'ADMIN');
+  await click('老板补登已发');
+  await click('开启本店回访');
+  assert.deepEqual(calls,['RECONCILE_SENT',{enabled:true,modelEnabled:false,revision:2}]);
 });

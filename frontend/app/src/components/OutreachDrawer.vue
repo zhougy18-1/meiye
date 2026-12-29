@@ -17,6 +17,8 @@
           <div class="line"><span>常做项目</span><b>{{ ctx.frequent || '暂无明确记录' }}</b></div>
           <div class="line"><span>平均间隔 · {{ ctx.visitDays }} 个到店日</span><b>{{ ctx.average ? ctx.average + ' 天' : '样本不足' }}</b></div>
           <div class="line"><span>上次手动发送</span><b>{{ date(ctx.lastSentAt) }}</b></div>
+          <div class="line"><span>连续未回复</span><b>{{ ctx.silentCount || 0 }} 次</b></div>
+          <small>每次标记发送满 48 小时才计未回。连续两次后暂停，收到真实回复请登记。</small>
           <div class="line"><span>微信回访授权</span><b>{{ consentLabel }}</b></div>
           <small v-if="ctx.average && ctx.daysAbsent < ctx.average">还没到平时的到店间隔，建议暂缓联系。</small>
         </div>
@@ -50,7 +52,7 @@
             <div class="actions">
               <el-checkbox v-model="options.uses" :disabled="locked || !selected?.hasUses">提醒对应项目余次</el-checkbox>
               <el-checkbox v-model="options.staff" :disabled="locked || !selected?.staff">提及美容师{{ selected?.staff || '' }}</el-checkbox>
-              <el-checkbox v-model="options.days" :disabled="locked">提及间隔天数</el-checkbox>
+              <el-checkbox v-if="!ctx.sensitive" v-model="options.days" :disabled="locked">提及间隔天数</el-checkbox>
             </div>
             <small v-if="selected && !selected.hasUses">没有核实到同项目的可用余次，文案不提次卡。</small>
           </div>
@@ -61,14 +63,16 @@
             </el-radio-group>
             <el-button type="primary" :disabled="edited || busy" @click="run(generate)">{{ draft ? (draft.source === 'local' ? '切换模板' : '换一版') : '生成回访文案' }}</el-button>
           </div>
-          <div v-if="draft" class="group draft">
+          <div v-if="draft" class="group draft" @copy="blockUnverified" @cut="blockUnverified">
+            <small v-if="ctx.sensitive">本次只提供通用文案，不可手动增加项目详情。</small>
+            <small v-else>不要补写敏感项目、未经核实的余次、功效或优惠。手动修改后须再次确认。</small>
             <div class="line">
               <strong>{{ draft.source === 'model' ? 'AI 草稿' : '门店固定模板' }}</strong>
               <el-button v-if="edited && !checked" link type="primary" @click="restore">恢复自动文案</el-button>
             </div>
             <small v-if="draft.reason">{{ draft.reason === 'LIMIT' ? '已达费用或次数限制' : '模型暂不可用或返回异常' }}，已改用门店模板。</small>
             <small v-if="edited">手动编辑中，请勿添加未核实的项目、权益或活动。恢复自动文案后可重新选择项目。</small>
-            <el-input v-model="body" type="textarea" :rows="5" :maxlength="220" :readonly="!!checked"
+            <el-input v-model="body" type="textarea" :rows="5" :maxlength="220" :readonly="!!checked || busy || ctx.sensitive"
               aria-label="回访草稿" @input="edited = true" />
             <small v-if="issue" class="danger">{{ issue }}</small>
             <template v-if="!checked">
@@ -77,9 +81,8 @@
               <small>只复制到剪贴板。请自行前往微信发送，回来登记结果。</small>
             </template>
             <template v-else>
-              <strong>{{ copied ? '已复制，请自行发送' : '请长按上方文字复制，或再次点击复制' }}</strong>
+              <strong>{{ copied ? '已复制，请自行发送' : '系统未能写入剪贴板，请长按上方文字复制后手动确认' }}</strong>
               <div class="actions">
-                <el-button v-if="!copied" @click="run(writeClipboard)">再次复制</el-button>
                 <el-button v-if="!copied" @click="run(recordCopy)">我已手动复制</el-button>
                 <el-button v-if="copied" type="primary" @click="resolve(draft.id,'SENT_MANUALLY')">我已手动发送</el-button>
                 <el-button @click="resolve(draft.id,'DISMISS')">未发送</el-button>
@@ -89,21 +92,29 @@
         </template>
         <div v-if="!checked" class="group controls">
           <strong>联系偏好</strong>
-          <div v-if="admin && ctx.consent !== 'OPTED_IN'" class="group">
+          <small v-if="ctx.canRegister === false">请先核实会员身份和联系电话，不能用占位号授权。</small>
+          <div v-if="admin && ctx.canRegister && (ctx.consent !== 'OPTED_IN' || needsLimited)" class="group">
             <small>仅在顾客明确同意微信回访后登记。拒收后需取得新的同意。</small>
             <el-select v-model="source" placeholder="选择授权来源">
               <el-option label="到店确认" value="IN_STORE" />
               <el-option label="微信明确同意" value="WECHAT" />
             </el-select>
             <el-input v-model="evidenceRef" placeholder="凭证编号，不填电话或聊天内容" :maxlength="64" />
-            <el-button :disabled="!source || !evidenceRef.trim()" @click="preference('ALLOW')">登记已同意微信回访</el-button>
+            <el-date-picker v-model="consentedAt" type="datetime" placeholder="实际同意时间（本机时区）" style="width:100%" />
+            <small v-if="needsLimited">本次服务须单独同意（wechat-limited-v1），仅允许使用此次到店日期判断回访时机。不引用项目名、美容师或余次。须另填新凭证，可随时撤回。</small>
+            <small v-else>微信一对一护理回访（wechat-v2）。使用称呼、到店间隔、普通项目、美容师及有无可用余次，可随时拒收。敏感项目不开放。</small>
+            <el-checkbox v-model="scopeChecked">已告知以上用途和范围，并取得明确同意</el-checkbox>
+            <el-button :disabled="!source || !evidenceRef.trim() || !consentedAt || !scopeChecked" @click="preference(needsLimited?'ALLOW_LIMITED':'ALLOW')">{{ needsLimited?'登记本次单独同意':'登记已同意微信回访' }}</el-button>
           </div>
-          <small v-if="!admin && ctx.consent !== 'OPTED_IN'">仅老板可凭授权记录登记同意。</small>
+          <el-button v-if="ctx.limitedApproved" @click="preference('STOP_LIMITED')">撤回本次单独同意</el-button>
+          <small v-if="!admin && (ctx.consent !== 'OPTED_IN' || needsLimited)">仅老板可凭授权记录登记同意。</small>
           <div class="actions">
             <el-button v-if="ctx.lastSentAt && (!ctx.lastReplyAt || ctx.lastReplyAt < ctx.lastSentAt)" @click="preference('REPLY')">已收到回复</el-button>
             <el-button v-if="ctx.consent === 'OPTED_IN'" @click="preference('PAUSE')">暂缓 14 天</el-button>
           </div>
         </div>
+        <small>美容师或收银员听到拒收，应立即停止邀约，当面转交店长或老板核对并登记，交接前不得再联系。</small>
+        <el-checkbox v-if="ctx.consent !== 'OPTED_OUT'" v-model="staffRelay">本次拒收由同事转达</el-checkbox>
         <el-button v-if="ctx.consent !== 'OPTED_OUT'" class="stop" type="danger" plain @click="preference('STOP')">登记拒收 · 不再联系</el-button>
         <small v-if="usage" :class="{danger:usage.warning}">
           {{ usage.enabled ? '外部模型已启用' : '仅本地模板' }} · 今日调用 {{ usage.today }}/{{ usage.dayLimit }} 次 ·
@@ -120,7 +131,7 @@ import { useMediaQuery } from '@vueuse/core';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useUserStore } from '@/stores/user';
 import { getOutreach, setPreference, generateCopy, checkCopy, markCopy, getAiUsage } from '@/api/outreach';
-import { composeMessage, messageIssue } from '@/utils/outreach';
+import { composeMessage, messageIssue, verifiedClipboard } from '@/utils/outreach';
 import config from '@/config/app';
 
 const props = defineProps({ row: { type: Object, required: true } });
@@ -129,25 +140,35 @@ const mobile = useMediaQuery('(max-width: 767px)');
 const admin = useUserStore().userRole === 'ADMIN';
 const memberId = props.row.memberId;
 const ctx = ref(null), busy = ref(false), error = ref(''), usage = ref(null);
+const needsLimited=computed(()=>ctx.value?.consent==='OPTED_IN' && ctx.value.sensitive && !ctx.value.limitedApproved);
 const identity = computed(() => ctx.value || props.row);
 const draft = ref(null), serviceId = ref(''), body = ref(''), tone = ref('natural');
 const source = ref(''), evidenceRef = ref('');
+const consentedAt=ref(null), scopeChecked=ref(false), staffRelay=ref(false);
 const edited = ref(false), reviewed = ref(false), checked = ref(false), copied = ref(false);
 const options = reactive({ uses: false, staff: false, days: false, address: '', sender: '' });
-const locked = computed(() => edited.value || checked.value);
+const locked = computed(() => edited.value || checked.value || busy.value);
 const selected = computed(() => ctx.value?.options.find(item => item.id === serviceId.value));
 const consentLabel = computed(() => ({ OPTED_IN: '已同意', UNKNOWN: '待核实', OPTED_OUT: '已拒收' })[ctx.value?.consent]);
 const issue = computed(() => body.value.includes(config.brandName) ? messageIssue(body.value) : '请保留真实门店名称');
 const date = value => value ? new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '暂无';
 const automatic = computed(() => draft.value ? composeMessage(draft.value.template, selected.value,
   { ...options, daysAbsent: ctx.value.daysAbsent }, config.brandName) : '');
-watch(automatic, value => { if (!locked.value) body.value = value; });
+watch(automatic, value => { if (!edited.value && !checked.value) body.value = value; });
 watch(body, () => { reviewed.value = false; });
 let active = true;
 onBeforeUnmount(() => { active = false; });
 function close() { if (!busy.value) emit('close'); }
 function restore() { edited.value = false; body.value = automatic.value; }
 function clearExtras() { options.staff = false; options.uses = false; }
+function blockUnverified(e) {
+  if (!checked.value || busy.value) { e.preventDefault(); ElMessage.warning('请先复核并复制'); }
+}
+function resetInputs() {
+  evidenceRef.value = source.value = options.address = options.sender = '';
+  consentedAt.value=null;
+  scopeChecked.value=staffRelay.value=options.days=false;
+}
 function clearDraft() {
   draft.value = null;
   checked.value = copied.value = edited.value = reviewed.value = false;
@@ -160,6 +181,7 @@ async function run(task) {
   try { await task(); }
   catch (err) {
     clearDraft();
+    resetInputs();
     ctx.value = null;
     error.value = err.response?.data?.message || err.message || '请重新核对回访状态';
   } finally { busy.value = false; }
@@ -167,6 +189,7 @@ async function run(task) {
 async function refresh() {
   clearDraft();
   clearExtras();
+  resetInputs();
   ctx.value = await getOutreach(memberId);
   serviceId.value = ctx.value.defaultServiceId || '';
   if (admin) usage.value = await getAiUsage().catch(() => null);
@@ -176,12 +199,16 @@ async function confirm(text) {
     .then(() => true, () => false);
 }
 async function preference(action) {
-  const questions = { ALLOW: '确认已取得本人的微信营销回访授权，并可按凭证编号核查？', STOP: '登记拒收后将停止回访，确认继续？',
+  const questions = { ALLOW_LIMITED:'顾客已单独同意使用本次到店日期做通用回访，并提供了独立凭证？',
+    STOP_LIMITED:'确认撤回这次到店的单独授权并停止使用本次记录？', ALLOW: '确认已取得本人的微信营销回访授权，并可按凭证编号核查？', STOP: '登记拒收后将停止回访，确认继续？',
     REPLY: '确认顾客已经回复上一次消息？', PAUSE: '接下来 14 天暂不主动联系？' };
   if (!await confirm(questions[action])) return;
   await run(async () => {
     await setPreference(memberId, { action, revision: ctx.value.revision,
-      ...(action === 'ALLOW' && { source: source.value, evidenceRef: evidenceRef.value.trim() }) });
+      ...(action === 'STOP' && { source:staffRelay.value?'STAFF_RELAY':'DIRECT' }),
+      ...(action === 'ALLOW_LIMITED' && {visitCheck:ctx.value.snapshot}),
+      ...(['ALLOW','ALLOW_LIMITED'].includes(action) && { source:source.value, evidenceRef:evidenceRef.value.trim(),
+        consentCheck:ctx.value.consentCheck,consentedAt:consentedAt.value.toISOString(), noticeVersion:action==='ALLOW_LIMITED'?'wechat-limited-v1':'wechat-v2' }) });
     evidenceRef.value = source.value = '';
     await refresh();
   });
@@ -200,24 +227,18 @@ async function generate() {
 }
 async function copy() {
   if (!reviewed.value || issue.value) return;
-  await checkCopy(draft.value.id, { uses: options.uses, staff: options.staff,
-    ...(serviceId.value && { serviceId: serviceId.value }) });
-  if (!active) return;
-  checked.value = true;
-  await writeClipboard(true);
-}
-async function writeClipboard(fresh = false) {
-  if (!fresh) {
-    await checkCopy(draft.value.id, { uses: options.uses, staff: options.staff,
-      ...(serviceId.value && { serviceId: serviceId.value }) });
-  }
-  if (!active) return;
-  try { await navigator.clipboard.writeText(body.value); }
-  catch { return; }
-  await recordCopy();
+  const text=body.value;
+  const wrote=await verifiedClipboard(text,async()=>{
+    await checkCopy(draft.value.id,{uses:options.uses,staff:options.staff,
+      ...(serviceId.value && {serviceId:serviceId.value})});
+    if (!active || body.value!==text) throw new Error('草稿已变化，请在待回标清单核对结果');
+    checked.value=true;
+  });
+  if (wrote && active) await recordCopy();
 }
 async function recordCopy() {
-  await markCopy(draft.value.id, 'COPIED');
+  try { await markCopy(draft.value.id, 'COPIED'); }
+  catch { throw new Error('复制回执未确认，先不要发送。请在待回标清单核对微信记录。'); }
   copied.value = true;
 }
 async function resolve(id, action) {

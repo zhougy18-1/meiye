@@ -262,6 +262,11 @@ export default async function (fastify, opts) {
           notes,
         },
       });
+      if (before.phone !== updated.phone || updated.status !== 'ACTIVE') {
+        await tx.memberOutreach.updateMany({where:{memberId:id,consent:'OPTED_IN'},data:{
+          consent:'UNKNOWN',consentAt:null,consentSource:null,evidenceRef:null,grantId:null,noticeVersion:null,
+          revision:{increment:1},updatedBy:request.user.id}});
+      }
       await memberAudit(tx, request, 'member-update', 'member', id, memberState(before), {
         ...memberState(updated), phoneChanged: before?.phone !== updated.phone,
         birthdayChanged: before?.birthday?.getTime() !== updated.birthday?.getTime(), notesChanged: before?.notes !== updated.notes,
@@ -301,7 +306,7 @@ export default async function (fastify, opts) {
     });
     // A restored member must opt in again. Keep explicit refusals in place.
     await tx.memberOutreach.updateMany({ where: { memberId: id, consent: 'OPTED_IN' },
-      data: { consent: 'UNKNOWN', consentAt: null, consentSource: null, evidenceRef: null,
+      data: { consent: 'UNKNOWN', grantId:null, noticeVersion:null, consentAt: null, consentSource: null, evidenceRef: null,
         updatedBy: request.user.id, revision: { increment: 1 } } });
     await memberAudit(tx, request, 'member-deactivate', 'member', id,
       { ...memberState(before), cards }, { ...memberState(updatedMember), cards: cards.map(card => ({ id: card.id, status: 'FROZEN' })) });

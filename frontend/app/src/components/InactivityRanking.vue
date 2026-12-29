@@ -3,6 +3,7 @@
     <template #header>
       <div class="ranking-heading"><strong>久未到店排行</strong><el-button :loading="loading" @click="load">刷新排行</el-button></div>
     </template>
+    <OutreachQueue ref="outreachQueue" @open="outreachRow = $event" />
     <p class="ranking-hint">纳入所有未注销会员。有无余次均展示；按最近有效消费或扣次计算，从未消费/扣次按建档日期计算。</p>
     <div class="tier-counts" aria-label="各档会员人数">
       <button v-for="item in inactivityTiers" :key="item.value" :class="['tier-count', item.value, { selected: filters.tier === item.value }]" @click="selectTier(item.value)">
@@ -40,7 +41,7 @@
       </article>
     </div>
     <el-pagination v-if="result.total" class="ranking-pagination" layout="prev, pager, next, total" :pager-count="5" :page-size="filters.pageSize" :total="result.total" :current-page="filters.page" @current-change="changePage" />
-    <OutreachDrawer v-if="outreachRow" :key="outreachRow.memberId" :row="outreachRow" @close="outreachRow = null" />
+    <OutreachDrawer v-if="outreachRow" :key="outreachRow.memberId" :row="outreachRow" @close="closeOutreach" />
     <el-dialog v-model="detailVisible" title="会员到店详情" width="min(460px, 95vw)" @closed="detail=null">
       <div v-loading="detailLoading" class="ranking-detail">
         <template v-if="detail"><strong>{{ detail.name || detailRow?.name }}</strong><span>联系电话：{{ detail.phone || '未填写' }}</span><span>有效剩余 {{ detail.remainingUses ?? detailRow?.remainingUses }} 次 / {{ detail.cardCount ?? detailRow?.cardCount }} 张卡</span><span v-if="detailRow?.pausedCardCount">暂停卡单列：{{ detailRow.pausedUses }} 次 / {{ detailRow.pausedCardCount }} 张</span></template>
@@ -51,11 +52,16 @@
   </el-card>
 </template>
 <script setup>
+import OutreachQueue from './OutreachQueue.vue';
 import OutreachDrawer from './OutreachDrawer.vue';
 import { onMounted, reactive, ref } from 'vue';
 import { getInactivityRanking, getInactivityDetail } from '@/api/package.js';
 import { inactivityTiers, inactivityTier } from '@/utils/packageUpgrade.js';
-const outreachRow = ref(null);
+const outreachRow = ref(null), outreachQueue = ref(null);
+function closeOutreach() {
+  outreachRow.value=null;
+  outreachQueue.value?.refresh();
+}
 const filters = reactive({ search: '', balance: 'all', tier: 'all', page: 1, pageSize: 20 });
 const result = reactive({ items: [], total: 0, counts: {} });
 const loading = ref(false), error = ref('');

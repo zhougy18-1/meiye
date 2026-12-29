@@ -96,3 +96,21 @@ test('占位符、内容和格式必须合规',()=>{
     assert.equal(validateBody({body}),false);
   assert.equal(validateBody({body:fallback.brief,send:true}),false);
 });
+
+test('北京时间跨日恰到31、60和61天，已作废交易与反扣次均不能续期',()=>{
+  const at=new Date('2026-12-29T16:00:00Z');
+  for(const n of [31,60,61]){
+    const visit=new Date(+at-(n-1)*DAY-1);
+    const member={...active,transactions:[
+      {transactionTime:visit,transactionType:'NORMAL',items:[{serviceId:'a',service:catalog.get('a')}]},
+      {transactionTime:past(2),transactionType:'VOID',items:[]},
+      {transactionTime:past(1),transactionType:'REFUND',items:[]}
+    ],packageHoldings:[card('b',[],{status:'REFUNDED',usages:[{usedAt:past(1),reversedAt:past(0)}]})]};
+    assert.equal(resolveVisitContext(member,catalog,new Date(+at-1)).daysAbsent,n-1);
+    const v=resolveVisitContext(member,catalog,at);
+    assert.equal(v.daysAbsent,n);assert.equal(v.tier,n===61?'risk':'followup');
+    assert.equal(v.options[0].id,'a');
+  }
+  const refunded=context([card('a',[37],{status:'REFUNDED',remainingUses:0})]);
+  assert.equal(refunded.daysAbsent,37);assert.equal(refunded.options[0].hasUses,false);
+});

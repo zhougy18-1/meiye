@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { composeMessage, messageIssue } from '../src/utils/outreach.js';
+import { composeMessage, messageIssue, verifiedClipboard } from '../src/utils/outreach.js';
 
 const template = '上次做的{{SERVICE}}，还舒服吗？';
 const selected = { name:'水润补水护理', hasUses:true, staff:'小美' };
@@ -22,7 +22,38 @@ test('权益仅限已核实的同项目有效次卡', () => {
 });
 test('编辑后缺少退出方式或加入宣传承诺、电话、未替换占位符会提示', () => {
   const text=composeMessage(template,selected,{},brand);
-  for(const value of [text.split('\n')[0],text+'保证见效',text+'13800000000',text+'{{SERVICE}}',text+'还剩3次'])
+  for(const value of [text.split('\n')[0],text+'保证见效',text+'13800000000',text+'{{SERVICE}}',text+'还剩3次',text+'私密护理',text+'过敏史'])
     assert.ok(messageIssue(value));
   assert.equal(composeMessage('无占位符',selected,{},brand),'');
+});
+
+test('支持 ClipboardItem 时在点击的同步阶段请求写入，复核前拿不到文案',async()=>{
+  const gate=Promise.withResolvers();let blob;
+  class Item { constructor(parts) {this.parts=parts;} }
+  const clipboard={write:([item])=>{blob=item.parts['text/plain'];return blob.then(()=>{});}};
+  const result=verifiedClipboard('虚构文案',()=>gate.promise,clipboard,Item);
+  assert.ok(blob instanceof Promise);
+  gate.resolve();
+  assert.equal(await result,true);
+  assert.equal(await (await blob).text(),'虚构文案');
+  await assert.rejects(verifiedClipboard('不可复制',async()=>{throw Error('已拒收')},clipboard,Item),/已拒收/);
+  await assert.rejects(blob,/已拒收/);
+});
+test('微信环境无剪贴板、同步权限拒绝和异步权限拒绝均不报成功',async()=>{
+  class Item {}
+  for(const clipboard of [{},{write(){throw Error('denied')}},{write:async()=>{throw Error('denied')}}]){
+    let checks=0;
+    assert.equal(await verifiedClipboard('虚构文案',async()=>checks++,clipboard,Item),false);
+    assert.equal(checks,1);
+  }
+});
+
+test('受限容器拒绝读取剪贴板能力时仍先复核，绝不报告复制成功',async()=>{
+  const blocked={get write(){throw new Error('denied')}};
+  let checks=0;
+  assert.equal(await verifiedClipboard('虚构文本',async()=>checks++,blocked,class Item {}),false);
+  assert.equal(checks,1);
+  await assert.rejects(verifiedClipboard('虚构文本',async()=>{throw Error('拒收')},blocked,class Item {}),/拒收/);
+  for(const label of ['祛痘','问题肌','产后护理','敏感肌'])
+    assert.ok(messageIssue(composeMessage(template,selected,{},brand)+label));
 });
