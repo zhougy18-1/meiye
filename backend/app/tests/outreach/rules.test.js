@@ -63,10 +63,10 @@ test('未知或敏感名称不落入候选，暂停卡、沉默和频率生效',
   assert.ok(denied(v,{}, {status:'INACTIVE'}));
 });
 test('无配置或工作区无效时关闭外调，模拟传输仅含通用指令',async()=>{
-  const config={M77_AI_ENABLED:'true',M77_AI_WORKSPACE:'llm-test',M77_AI_KEY:'not-a-key'};
+  const config={provider:'bailian',model:'qwen3.7-flash',workspace:'llm-test',key:'not-a-key'};
   assert.equal(createWriter({}),null);
-  assert.equal(createWriter({...config,M77_AI_ENABLED:'false'}),null);
-  assert.equal(createWriter({...config,M77_AI_WORKSPACE:'other/endpoint'}),null);
+  assert.equal(createWriter({...config,key:''},fetch),null);
+  assert.equal(createWriter({...config,workspace:'other/endpoint'},fetch),null);
   let request;
   const fn=createWriter(config,async(url,options)=>{
     request={url,options};
@@ -80,7 +80,7 @@ test('无配置或工作区无效时关闭外调，模拟传输仅含通用指�
   assert.match(request.options.body,/SERVICE/);
 });
 test('坏 JSON、超时、限流、内容拒绝有不同处理，不重发',async()=>{
-  const config={M77_AI_ENABLED:'true',M77_AI_WORKSPACE:'llm-test',M77_AI_KEY:'not-a-key'};
+  const config={provider:'bailian',model:'qwen3.7-flash',workspace:'llm-test',key:'not-a-key'};
   for(const [handler,code] of [
     [()=>Response.json({choices:[{message:{content:'{}'}}]}),'INVALID_BODY'],
     [()=>Response.json({choices:[{finish_reason:'content_filter'}]}),'REVIEW'],

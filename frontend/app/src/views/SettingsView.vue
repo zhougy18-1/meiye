@@ -4,7 +4,6 @@
       <h2 class="page-title">系统设置</h2>
     </div>
 
-    <!-- 核心修复：移除所有 v-if，改为通过 CSS class 控制显示 -->
     <el-tabs v-model="activeTab" class="settings-tabs">
       <el-tab-pane
         label="服务项目"
@@ -12,6 +11,10 @@
         :class="{ 'is-hidden': !canAccessServiceManagement }"
       >
         <ServiceManager />
+      </el-tab-pane>
+
+      <el-tab-pane v-if="canAccessGeneralSettings" name="ai" label="AI 助手设置" lazy>
+        <AiSettings v-if="activeTab === 'ai'" />
       </el-tab-pane>
 
       <el-tab-pane
@@ -68,6 +71,8 @@
 
 <script setup>
 import { ref, computed, onMounted, nextTick } from 'vue';
+import { useRoute } from 'vue-router';
+import AiSettings from '@/components/settings/AiSettings.vue';
 import { useUserStore } from '@/stores/user';
 import ServiceManager from '@/components/settings/ServiceManager.vue';
 import CardTypeManager from '@/components/settings/CardTypeManager.vue';
@@ -91,7 +96,7 @@ const canAccessBookingSettings = computed(() => userStore.userRole === 'ADMIN');
 
 
 // 默认激活第一个Tab，逻辑大大简化
-const activeTab = ref('services');
+const activeTab = ref(useRoute().query.tab === 'ai' && canAccessGeneralSettings.value ? 'ai' : 'services');
 
 // 确保在组件挂载后，如果默认的Tab对当前用户不可见，
 // 则自动切换到第一个可见的Tab。
@@ -101,6 +106,7 @@ onMounted(async () => {
 
     const tabsVisibility = {
         services: canAccessServiceManagement.value,
+        ai: canAccessGeneralSettings.value,
         cardTypes: canAccessCardTypeManagement.value,
         staff: canAccessStaffManagement.value,
         account: true, // 账户设置总是可见

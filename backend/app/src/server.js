@@ -59,6 +59,7 @@ const fastify = Fastify({
         'req.headers["x-csrf-token"]',
         'res.headers["set-cookie"]',
         '*.password',
+        'apiKey', '*.apiKey', 'req.body.apiKey', 'sealedKey', '*.sealedKey',
         '*.token',
         '*.refreshToken',
         '*.accessToken',

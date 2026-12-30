@@ -3,7 +3,7 @@
     <template #header>
       <div class="ranking-heading"><strong>久未到店排行</strong><el-button :loading="loading" @click="load">刷新排行</el-button></div>
     </template>
-    <OutreachQueue ref="outreachQueue" @open="outreachRow = $event" />
+    <OutreachQueue ref="outreachQueue" @tiers="tiers = $event" @open="outreachRow = $event" />
     <p class="ranking-hint">纳入所有未注销会员。有无余次均展示；按最近有效消费或扣次计算，从未消费/扣次按建档日期计算。</p>
     <div class="tier-counts" aria-label="各档会员人数">
       <button v-for="item in inactivityTiers" :key="item.value" :class="['tier-count', item.value, { selected: filters.tier === item.value }]" @click="selectTier(item.value)">
@@ -34,8 +34,8 @@
         <div class="ranking-balance"><span>有效剩余 {{ row.remainingUses }} 次 / {{ row.cardCount }} 张卡</span><el-tag v-if="row.pausedCardCount" type="warning" size="small">暂停 {{ row.pausedUses }} 次 / {{ row.pausedCardCount }} 张卡</el-tag></div>
         <div class="ranking-actions">
           <el-button link type="primary" @click="openDetail(row)">查看详情</el-button>
-          <el-button size="small" :type="row.tier === 'followup' ? 'primary' : 'default'" round @click="outreachRow = row">
-            {{ row.tier === 'followup' ? 'AI 回访' : '联系偏好' }}
+          <el-button size="small" :type="tiers.includes(row.tier) ? 'primary' : 'default'" round @click="outreachRow = row">
+            {{ tiers.includes(row.tier) ? 'AI 回访' : '联系偏好' }}
           </el-button>
         </div>
       </article>
@@ -57,6 +57,7 @@ import OutreachDrawer from './OutreachDrawer.vue';
 import { onMounted, reactive, ref } from 'vue';
 import { getInactivityRanking, getInactivityDetail } from '@/api/package.js';
 import { inactivityTiers, inactivityTier } from '@/utils/packageUpgrade.js';
+const tiers = ref([]);
 const outreachRow = ref(null), outreachQueue = ref(null);
 function closeOutreach() {
   outreachRow.value=null;

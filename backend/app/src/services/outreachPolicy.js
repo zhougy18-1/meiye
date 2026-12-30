@@ -6,6 +6,8 @@ import { shopTodayRange } from '../utils/shopTime.js';
 export const DAY = 86400000;
 export const RESPONSE_WINDOW = 2 * DAY;
 export const DAILY_SEND_LIMIT = 5;
+const tiers = {normal:1,attention:2,followup:4,risk:8};
+export const allowedTiers = policy => Object.keys(tiers).filter(t=>tiers[t] & (policy?.tierMask ?? 4));
 export const NOTICE = 'wechat-v2';
 export const LIMITED_NOTICE='wechat-limited-v1';
 export const LIMITED_SCOPE='THIS_VISIT_DATE_ONLY';
@@ -43,23 +45,24 @@ export async function readPolicy(db) {
 export async function setPolicy(db,req,configured) {
   const { enabled,modelEnabled,revision } = req.body;
   if (req.user.role !== 'ADMIN') throw httpError(403,'仅老板可调整回访设置');
-  if (modelEnabled && (!enabled || !configured)) throw httpError(409,'外部模型未配置或回访未开启');
   return db.$transaction(async tx=>{
     await lockPolicy(tx);
     const before = await readPolicy(tx);
     if (before.revision !== revision) throw httpError(409,'门店设置已更新，请刷新');
+    if (modelEnabled && (!enabled || !(await configured(tx)))) throw httpError(409,'外部模型未配置、预算为零或回访未开启');
     const after = await tx.outreachPolicy.update({ where:{id:1}, data:{enabled,modelEnabled,revision:{increment:1}} });
     await memberAudit(tx,req,'outreach-policy','outreach-policy','1',before,after);
     return after;
   });
 }
 
-export async function sendSummary(db, ignoreId) {
+export async function sendSummary(db, ignoreId, policy) {
+  const limit=policy?.dailySendLimit ?? DAILY_SEND_LIMIT;
   const { start, end } = shopTodayRange();
   const sent = await db.aiCall.count({ where:{ kind:'COPY', sentAt:{gte:start,lte:end} } });
   // Unresolved attempts from previous days still reserve capacity until reconciled.
   const pending = await db.aiCall.count({where:{ ...pendingWhere, ...(ignoreId && {id:{not:ignoreId}}) }});
-  return { sent, pending, limit: DAILY_SEND_LIMIT, remaining: Math.max(0, DAILY_SEND_LIMIT-sent-pending) };
+  return { sent, pending, limit, remaining: Math.max(0, limit-sent-pending) };
 }
 
 export async function queue(db, actor) {
@@ -67,7 +70,7 @@ export async function queue(db, actor) {
     select:{id:true, actorId:true, copiedAt:true, copyCheckedAt:true, contactKey:true,
       member:{select:{id:true,name:true,phone:true,status:true}}}});
   const policy = await readPolicy(db);
-  return { ...await sendSummary(db), enabled:policy.enabled, items:rows.map(row=>{
+  return { ...await sendSummary(db,undefined,policy), tiers:allowedTiers(policy), enabled:policy.enabled, items:rows.map(row=>{
     const member = row.member?.status==='ACTIVE' && contactKey(row.member)===row.contactKey ? row.member : null;
     return { id:row.id, own:row.actorId===actor.id, at:row.copiedAt || row.copyCheckedAt,
       copied:!!row.copiedAt, memberId:member?.id || null, name:member?.name || '档案已变更或已清除',
@@ -91,7 +94,7 @@ export async function consentHistory(tx, member) {
     pausedAt:events.find(e=>e.action==='PAUSE')?.happenedAt,
     replyAt:events.find(e=>e.action==='REPLY')?.happenedAt };
 }
-export async function contactHistory(tx,member,visit,now,ignoreId) {
+export async function contactHistory(tx,member,visit,now,ignoreId,policy) {
   const history = await consentHistory(tx,member);
   const match = { kind:'COPY', OR:[{contactKey:history.key},{memberId:member.id}] };
   const rows = await tx.aiCall.findMany({where:{...match,sentAt:{not:null}},orderBy:{sentAt:'desc'},
@@ -105,7 +108,7 @@ export async function contactHistory(tx,member,visit,now,ignoreId) {
   const lastSentAt=latest(rows[0]?.sentAt,pref?.lastSentAt);
   const pausedUntil=latest(history.pausedAt && new Date(+history.pausedAt+14*DAY),pref?.pausedUntil);
   const reset=Math.max(+lastReplyAt || 0,+visit.lastVisitAt || 0);
-  const silentCount = rows.filter(r=>+r.sentAt>reset && now-r.sentAt>=RESPONSE_WINDOW).length;
+  const silentCount = rows.filter(r=>+r.sentAt>reset && now-r.sentAt>=(policy?.replyHours*3600000 || RESPONSE_WINDOW)).length;
   return { limited:history.limited, pref:{...pref,consent:history.consent,pausedUntil,lastSentAt,lastReplyAt,silentCount},
     sentCount:rows.filter(r=>now-r.sentAt<30*DAY).length,unresolved };
 }

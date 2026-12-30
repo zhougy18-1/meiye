@@ -18,7 +18,7 @@
           <div v-if="!ctx.sensitive" class="line"><span>平均间隔 · {{ ctx.visitDays }} 个到店日</span><b>{{ ctx.average ? ctx.average + ' 天' : '样本不足' }}</b></div>
           <div class="line"><span>上次手动发送</span><b>{{ date(ctx.lastSentAt) }}</b></div>
           <div class="line"><span>连续未回复</span><b>{{ ctx.silentCount || 0 }} 次</b></div>
-          <small>试算时，从登记已发开始，满 48 小时才计未回。连续两次后暂停，收到真实回复请登记。</small>
+          <small>从登记已发开始，满 {{ ctx.replyHours ?? 48 }} 小时才计未回。连续两次后暂停，收到真实回复请登记。</small>
           <div class="line"><span>微信回访授权</span><b>{{ consentLabel }}</b></div>
           <small v-if="!ctx.sensitive && ctx.average && ctx.daysAbsent < ctx.average">还没到平时的到店间隔，建议暂缓联系。</small>
         </div>
@@ -121,7 +121,7 @@
         <el-button v-if="ctx.consent !== 'OPTED_OUT'" class="stop" type="danger" plain @click="preference('STOP')">登记拒收 · 不再联系</el-button>
         <small v-if="usage" :class="{danger:usage.warning}">
           {{ usage.enabled ? '外部模型已启用' : '仅本地模板' }} · 今日调用 {{ usage.today }}/{{ usage.dayLimit }} 次 ·
-          {{ usage.warning ? '已使用至少 80% 预算 · ' : '' }}本月含预占 ¥{{ (usage.used / 1e6).toFixed(4) }} / {{ usage.limit / 1e6 }}
+          {{ usage.warning ? '日或月预算已用至少 80% · ' : '' }}本月含预占 ¥{{ (usage.used / 1e6).toFixed(4) }} / {{ usage.limit / 1e6 }}
         </small>
       </template>
     </section>
