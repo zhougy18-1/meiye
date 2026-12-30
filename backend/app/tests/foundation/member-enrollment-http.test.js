@@ -1,3 +1,4 @@
+import { triggerDDL } from '../mysql-trigger.js';
 import { before, after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID, createHash } from 'node:crypto';
@@ -28,7 +29,7 @@ const bodyFor = suffix => {
   requestKeys.push(`member-enroll:${createHash('sha256').update(JSON.stringify(requestKey)).digest('hex')}`);
   return { name: `${prefix}-${suffix}`, phone: '00000000000', cardTypeId, quotedPrice: '250.00', requestKey, paymentMethod: 'CASH', staffId };
 };
-const dropTrigger = () => prisma.$executeRawUnsafe('DROP TRIGGER IF EXISTS test_enrollment_audit');
+const dropTrigger = () => triggerDDL('DROP TRIGGER IF EXISTS test_enrollment_audit');
 
 before(async () => {
   for (const [username, password, assign] of [
@@ -116,6 +117,18 @@ test('selecting an existing level atomically creates member, priced card, income
   assert.ok(!JSON.stringify(audits).includes(body.phone));
 });
 
+test('owner can enroll without staff when the optional list is unavailable', async () => {
+  const body = { ...bodyFor('no-staff'), staffId: null, gender: 'UNKNOWN', birthday: null, notes: null, smsNotificationEnabled: false };
+  const response = await post(body);
+  assert.equal(response.status, 200);
+  const member = await response.json();
+  assert.equal(member.cards.length, 1);
+  const rows = await prisma.transaction.findMany({ where: { memberId: member.id } });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].staffId, null);
+  assert.equal(rows[0].actualPaidAmount.toString(), '250');
+});
+
 test('eight concurrent requests and a later retry return one member, one card and one payment', async () => {
   const body = bodyFor('concurrent');
   const responses = await Promise.all(Array.from({ length: 8 }, () => post(body)));
@@ -176,7 +189,7 @@ test('card enrollment requires a key, a quoted price and an external payment met
 test('member-create and card-purchase audit failures roll back member, card, payment and idempotency reservation', async () => {
   for (const action of ['member-create', 'card-purchase']) {
     const body = bodyFor(`audit-${action}`);
-    await prisma.$executeRawUnsafe(`CREATE TRIGGER test_enrollment_audit BEFORE INSERT ON ActionLog FOR EACH ROW BEGIN IF NEW.path = 'business:${action}' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'isolated enrollment audit failure'; END IF; END`);
+    triggerDDL(`CREATE TRIGGER test_enrollment_audit BEFORE INSERT ON ActionLog FOR EACH ROW BEGIN IF NEW.path = 'business:${action}' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'isolated enrollment audit failure'; END IF; END`);
     try {
       assert.equal((await post(body)).status, 500);
       assert.equal(await prisma.member.count({ where: { name: body.name } }), 0);

@@ -1,42 +1,48 @@
 <template>
-  <div class="queue" v-loading="busy">
-    <div class="row">
-      <strong>微信回访</strong>
-      <router-link v-if="admin" to="/settings?tab=ai">AI 助手设置</router-link>
-      <span v-if="queue">今日已登记 {{ queue.sent }}/{{ queue.limit }} · 待回标 {{ queue.pending }} · 可用 {{ queue.remaining }}</span>
-      <el-button link type="primary" @click="refresh">刷新待回标</el-button>
-    </div>
-    <el-alert v-if="error" :title="error" type="error" :closable="false" />
-    <template v-if="queue">
-      <div v-if="admin && usage" class="row">
-        <el-button size="small" @click="change(!queue.enabled,false)">{{ queue.enabled?'暂停本店回访':'开启本店回访' }}</el-button>
-        <span>{{ usage.enabled?'已启用外部模型':'外部模型关闭' }}</span>
-        <el-button v-if="queue.enabled && (usage.configured || usage.policy.modelEnabled)" size="small"
-          @click="change(true,!usage.policy.modelEnabled)">{{ usage.policy.modelEnabled?'关闭外部模型':'启用外部模型' }}</el-button>
+  <details class="queue" v-loading="busy">
+    <summary>微信回访 · {{ queue ? (queue.enabled ? '已开启' : '已关闭') : (error ? '加载失败，展开重试' : '加载中') }}
+      <b v-if="queue?.pending">待回标 {{ queue.pending }}</b>
+      <span v-else-if="queue">今日已登记 {{ queue.sent }}/{{ queue.limit }}</span>
+    </summary>
+    <div class="queue-body">
+      <div class="row">
+        <strong>微信回访</strong>
+        <router-link v-if="admin" to="/settings?tab=ai">AI 助手设置</router-link>
+        <span v-if="queue">今日已登记 {{ queue.sent }}/{{ queue.limit }} · 待回标 {{ queue.pending }} · 可用 {{ queue.remaining }}</span>
+        <el-button link type="primary" @click="refresh">刷新待回标</el-button>
       </div>
-      <small>按北京时间登记当天全店合计。复核通过即占位，跨天不自动释放。复制失败请先核对微信，漏记已发由老板补登。</small>
-      <small v-if="!queue.enabled">本店回访未开启。仍可核对历史记录、登记拒收。</small>
-      <details v-if="queue.items.length" open>
-        <summary>待回标清单 · 请核对实际微信记录，跨日继续占用名额</summary>
-        <div v-for="row in queue.items" :key="row.id" class="item">
-          <div class="row">
-            <b>{{ row.name }} {{ row.phoneLast4 ? '尾号 '+row.phoneLast4 : '' }}</b>
-            <span>{{ date(row.at) }} · {{row.own?'本人':'同事'}} · {{row.copied?'已复制':'复制结果待核实'}}</span>
-          </div>
-          <div class="row">
-            <el-button v-if="row.memberId" link type="primary" @click="$emit('open',row)">核对会员</el-button>
-            <template v-if="admin || (row.own && row.memberId)">
-              <el-button v-if="!row.copied" size="small" @click="resolve(row,'DISMISS','COPY_FAILED')">复制失败且未发</el-button>
-              <el-button size="small" @click="resolve(row,'DISMISS')">核实未发</el-button>
-              <el-button v-if="row.copied || admin" size="small" @click="resolve(row,row.copied?'SENT_MANUALLY':'RECONCILE_SENT')">
-                {{ row.copied?'登记已发':'老板补登已发' }}
-              </el-button>
-            </template>
-          </div>
+      <el-alert v-if="error" :title="error" type="error" :closable="false" />
+      <template v-if="queue">
+        <div v-if="admin && usage" class="row">
+          <el-button size="small" @click="change(!queue.enabled,false)">{{ queue.enabled?'暂停本店回访':'开启本店回访' }}</el-button>
+          <span>{{ usage.enabled?'已启用外部模型':'外部模型关闭' }}</span>
+          <el-button v-if="queue.enabled && (usage.configured || usage.policy.modelEnabled)" size="small"
+            @click="change(true,!usage.policy.modelEnabled)">{{ usage.policy.modelEnabled?'关闭外部模型':'启用外部模型' }}</el-button>
         </div>
-      </details>
-    </template>
-  </div>
+        <small>按北京时间登记当天全店合计。复核通过即占位，跨天不自动释放。复制失败请先核对微信，漏记已发由老板补登。</small>
+        <small v-if="!queue.enabled">本店回访未开启。仍可核对历史记录、登记拒收。</small>
+        <details v-if="queue.items.length" open>
+          <summary>待回标清单 · 请核对实际微信记录，跨日继续占用名额</summary>
+          <div v-for="row in queue.items" :key="row.id" class="item">
+            <div class="row">
+              <b>{{ row.name }} {{ row.phoneLast4 ? '尾号 '+row.phoneLast4 : '' }}</b>
+              <span>{{ date(row.at) }} · {{row.own?'本人':'同事'}} · {{row.copied?'已复制':'复制结果待核实'}}</span>
+            </div>
+            <div class="row">
+              <el-button v-if="row.memberId" link type="primary" @click="$emit('open',row)">核对会员</el-button>
+              <template v-if="admin || (row.own && row.memberId)">
+                <el-button v-if="!row.copied" size="small" @click="resolve(row,'DISMISS','COPY_FAILED')">复制失败且未发</el-button>
+                <el-button size="small" @click="resolve(row,'DISMISS')">核实未发</el-button>
+                <el-button v-if="row.copied || admin" size="small" @click="resolve(row,row.copied?'SENT_MANUALLY':'RECONCILE_SENT')">
+                  {{ row.copied?'登记已发':'老板补登已发' }}
+                </el-button>
+              </template>
+            </div>
+          </div>
+        </details>
+      </template>
+    </div>
+  </details>
 </template>
 <script setup>
 import {ref,onMounted} from 'vue';
@@ -78,7 +84,10 @@ defineExpose({refresh});
 onMounted(refresh);
 </script>
 <style scoped>
-.queue{display:grid;gap:10px;margin-bottom:14px;padding:12px 14px;border-radius:12px;background:#fbf7f1;color:#514438;font-size:14px}
+.queue-body{display:grid;gap:10px;padding-top:10px}
+.queue > summary span,.queue > summary b{display:inline-block;margin-left:8px}
+.queue > summary b{color:#9b3e19}
+.queue{margin-bottom:10px;padding:8px 12px;border-radius:12px;background:#fbf7f1;color:#514438;font-size:13px}
 .row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
 .row .el-button{margin:0}
 .item{display:grid;gap:6px;padding-top:10px;overflow-wrap:anywhere}
