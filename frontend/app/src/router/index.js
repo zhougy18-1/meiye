@@ -35,6 +35,12 @@ const routes = [
     meta: { roles: ['ADMIN', 'MANAGER'] }
   },
   {
+    path: '/outreach',
+    name: 'outreach',
+    component: () => import('../views/OutreachView.vue'),
+    meta: { roles: ['ADMIN', 'MANAGER'] }
+  },
+  {
     path: '/appointments',
     name: 'appointments',
     component: () => import('../views/AppointmentView.vue'),

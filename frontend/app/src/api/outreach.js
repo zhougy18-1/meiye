@@ -1,5 +1,6 @@
 import request from './index.js';
 
+export const getWorkbench = () => request({ url: '/ai/workbench' });
 export const getOutreach = id => request({ url: '/ai/outreach/' + encodeURIComponent(id) });
 export const setPreference = (id, data) => request({ url: '/ai/outreach/' + encodeURIComponent(id), method: 'patch', data });
 export const getAiUsage = () => request({ url: '/ai/usage' });

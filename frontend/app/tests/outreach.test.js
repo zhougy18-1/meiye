@@ -74,3 +74,17 @@ test('异步复核拒绝时 ClipboardItem 不能读取正文',async()=>{
     {write:async()=>{await payload;}},Item),/停止联系/);
   await assert.rejects(payload,/停止联系/);
 });
+
+test('工作台区分可生成、待处理、待回标及原因，搜索尾号不会串人',async()=>{
+  const {workbenchRows,outreachAction,outreachSelection,composeFirstCare}=await import('../src/utils/outreach.js');
+  const items=['BLOCKED','PENDING','ACTION','READY'].map((state,i)=>({state,name:'示例',phoneLast4:'000'+i,scene:'FIRST_CARE'}));
+  assert.deepEqual(workbenchRows(items,'ALL','').map(r=>r.state),['READY','ACTION','PENDING','BLOCKED']);
+  assert.deepEqual(workbenchRows(items,'READY','0001'),[]);
+  assert.deepEqual(workbenchRows(items,'ALL',' 0001 '),[items[1]]);
+  assert.equal(outreachAction(items[2],false),'交老板核实');
+  assert.equal(outreachAction(items[3],false),'生成关怀文案');
+  assert.equal(outreachAction({...items[3],scene:'FOLLOWUP'},true),'生成回访文案');
+  assert.deepEqual(items.map(r=>outreachSelection(r).autoGenerate),[false,false,false,true]);
+  assert.equal(outreachSelection({...items[3],needsChoice:true}).autoGenerate,false);
+  assert.equal(composeFirstCare('上次做的{{SERVICE}}','门店'),'');
+});

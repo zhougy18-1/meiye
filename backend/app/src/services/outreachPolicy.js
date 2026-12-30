@@ -9,6 +9,8 @@ export const DAILY_SEND_LIMIT = 5;
 const tiers = {normal:1,attention:2,followup:4,risk:8};
 export const allowedTiers = policy => Object.keys(tiers).filter(t=>tiers[t] & (policy?.tierMask ?? 4));
 export const NOTICE = 'wechat-v2';
+export const FIRST_NOTICE='wechat-first-v1';
+export const FIRST_SCOPE='REGISTRATION_GAP_ONLY';
 export const LIMITED_NOTICE='wechat-limited-v1';
 export const LIMITED_SCOPE='THIS_VISIT_DATE_ONLY';
 export const SCOPE = 'ALIAS,VISIT_GAP,ORDINARY_SERVICE,STAFF,AVAILABLE_USES';
@@ -78,19 +80,30 @@ export async function queue(db, actor) {
   })};
 }
 
+const eventFields = { id:true, contactKey:true, action:true, happenedAt:true, noticeVersion:true,
+  allowedInfo:true, subjectKey:true, purpose:true, channel:true };
+
 export async function consentHistory(tx, member) {
+  const events = await tx.outreachConsentEvent.findMany({where:{contactKey:contactKey(member)},
+    orderBy:{id:'desc'}, select:eventFields});
+  return resolveConsent(member,events);
+}
+
+function resolveConsent(member,events) {
   const key = contactKey(member);
-  const events = await tx.outreachConsentEvent.findMany({where:{contactKey:key},orderBy:{id:'desc'},
-    select:{id:true,action:true,happenedAt:true,noticeVersion:true,allowedInfo:true,subjectKey:true}});
   const stop = events.find(e=>e.action==='STOP');
-  const grant = events.find(e=>e.id===member.outreach?.grantId && e.action==='ALLOW' &&
-    e.subjectKey===subjectKey(member.id) && e.noticeVersion===NOTICE && e.allowedInfo===SCOPE);
+  // An opt-in belongs to one profile, one channel and one explicit purpose.
+  const grant = events.find(e=>e.id===member.outreach?.grantId && e.channel==='WECHAT' &&
+    e.subjectKey===subjectKey(member.id) && (
+      (e.action==='ALLOW' && e.purpose==='FOLLOWUP' && e.noticeVersion===NOTICE && e.allowedInfo===SCOPE) ||
+      (e.action==='ALLOW_FIRST' && e.purpose==='FIRST_CARE' && e.noticeVersion===FIRST_NOTICE && e.allowedInfo===FIRST_SCOPE)
+    ));
   const refused = member.outreach?.consent==='OPTED_OUT' || (stop && (!grant || stop.id>grant.id || stop.happenedAt >= grant.happenedAt));
   const approved = grant && member.outreach?.consent==='OPTED_IN' && canonicalPhone(member.phone);
   const limitedStop=events.find(e=>e.action==='STOP_LIMITED');
-  const limited=events.find(e=>e.action==='ALLOW_LIMITED' && e.noticeVersion===LIMITED_NOTICE &&
+  const limited=events.find(e=>e.action==='ALLOW_LIMITED' && e.channel==='WECHAT' && e.purpose==='FOLLOWUP' && e.noticeVersion===LIMITED_NOTICE &&
     e.allowedInfo===LIMITED_SCOPE && e.id>Math.max(grant?.id||0,limitedStop?.id||0));
-  return { key, stop,limitedStop, limited, consent:refused?'OPTED_OUT':approved?'OPTED_IN':'UNKNOWN',
+  return { key, stop,limitedStop, limited, grantPurpose:approved && !refused ? grant.purpose : null, consent:refused?'OPTED_OUT':approved?'OPTED_IN':'UNKNOWN',
     pausedAt:events.find(e=>e.action==='PAUSE')?.happenedAt,
     replyAt:events.find(e=>e.action==='REPLY')?.happenedAt };
 }
@@ -102,13 +115,56 @@ export async function contactHistory(tx,member,visit,now,ignoreId,policy) {
   const unresolved = await tx.aiCall.findFirst({where:{...match,...pendingWhere,
     ...(ignoreId && {id:{not:ignoreId}})}, orderBy:{copyCheckedAt:'desc'},
     select:{id:true,actorId:true,memberId:true,copiedAt:true,copyCheckedAt:true}});
+  return resolveContact(member,visit,now,policy,history,rows,unresolved);
+}
+
+// Rows are newest first. Pending and frequency checks follow BOTH profile and normalized phone.
+function resolveContact(member,visit,now,policy,history,rows,unresolved) {
   const pref=member.outreach;
+  const purpose=visit.neverVisited ? 'FIRST_CARE' : 'FOLLOWUP';
+  const consent=history.consent==='OPTED_IN' && history.grantPurpose!==purpose ? 'UNKNOWN' : history.consent;
   const latest=(a,b)=>a && (!b || a>b) ? a : b || null;
   const lastReplyAt=latest(history.replyAt,pref?.lastReplyAt);
   const lastSentAt=latest(rows[0]?.sentAt,pref?.lastSentAt);
   const pausedUntil=latest(history.pausedAt && new Date(+history.pausedAt+14*DAY),pref?.pausedUntil);
   const reset=Math.max(+lastReplyAt || 0,+visit.lastVisitAt || 0);
   const silentCount = rows.filter(r=>+r.sentAt>reset && now-r.sentAt>=(policy?.replyHours*3600000 || RESPONSE_WINDOW)).length;
-  return { limited:history.limited, pref:{...pref,consent:history.consent,pausedUntil,lastSentAt,lastReplyAt,silentCount},
+  return { limited:history.limited, rawConsent:history.consent, pref:{...pref,consent,grantPurpose:history.grantPurpose,pausedUntil,lastSentAt,lastReplyAt,silentCount},
+    rollingUntil:rows[1] && new Date(+rows[1].sentAt+30*DAY),
     sentCount:rows.filter(r=>now-r.sentAt<30*DAY).length,unresolved };
+}
+
+export async function batchHistory(tx,members,now,policy) {
+  const keys=[...new Set(members.map(contactKey))];
+  const events=await tx.outreachConsentEvent.findMany({where:{contactKey:{in:keys}},
+    orderBy:{id:'desc'},select:eventFields});
+  const calls=await tx.aiCall.findMany({where:{kind:'COPY',
+    OR:[{contactKey:{in:keys}},{memberId:{in:members.map(m=>m.id)}}],
+    AND:[{OR:[{sentAt:{not:null}},pendingWhere]}]},
+    orderBy:[{sentAt:'desc'},{copyCheckedAt:'desc'}],
+    select:{id:true,memberId:true,contactKey:true,sentAt:true,actorId:true,copiedAt:true,copyCheckedAt:true}});
+  const groups=new Map(keys.map(key=>[key,{events:[],sent:[],pending:null}]));
+  const profiles=new Map(members.map(m=>[m.id,contactKey(m)]));
+  for (const event of events) groups.get(event.contactKey).events.push(event);
+  // Index separately: a historical phone on a member must not leak that member's
+  // unrelated old calls to every other profile sharing its current phone.
+  const byProfile=new Map();
+  for (const row of calls) {
+    if (profiles.has(row.memberId) && profiles.get(row.memberId)!==row.contactKey) {
+      if (!byProfile.has(row.memberId)) byProfile.set(row.memberId,[]);
+      byProfile.get(row.memberId).push(row);
+    }
+    const group=groups.get(row.contactKey);
+    if (!group) continue;
+    if (row.sentAt) group.sent.push(row);
+    else group.pending ??= row;
+  }
+  return (member,visit)=>{
+    const group=groups.get(contactKey(member));
+    const old=byProfile.get(member.id) || [];
+    const sent=old.length ? group.sent.concat(old.filter(r=>r.sentAt)).sort((a,b)=>b.sentAt-a.sentAt) : group.sent;
+    const pending=old.find(r=>!r.sentAt);
+    const latest=pending && (!group.pending || pending.copyCheckedAt>group.pending.copyCheckedAt) ? pending : group.pending;
+    return resolveContact(member,visit,now,policy,resolveConsent(member,group.events),sent,latest);
+  };
 }

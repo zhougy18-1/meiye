@@ -38,8 +38,12 @@ const stub = data(`
     globalThis.drawTest.events.push(action);
   };
   export const checkCopy=()=>globalThis.drawTest.check();
-  export const generateCopy=async()=>({id:'test', source:'local',template:'上次做的{{SERVICE}}，还舒服吗？'});
-  export const getAiUsage=async()=>({policy:{revision:2}}), setPreference=async()=>({});
+  export const generateCopy=async data=>{
+    const t=globalThis.drawTest;
+    t.requests.push(data);
+    return {id:'test', source:'local',scene:t.ctx.scene,template:t.ctx.neverVisited?'想跟你打个招呼。有什么想了解的，随时给我留言就好。':'上次做的{{SERVICE}}，还舒服吗？'};
+  };
+  export const getAiUsage=async()=>({policy:{revision:2}}), setPreference=async(_,data)=>globalThis.drawTest.grants.push(data);
   export const getPending=async()=>globalThis.drawTest.queue;
   export const setPolicy=async val=>globalThis.drawTest.events.push(val);
 `);
@@ -54,14 +58,14 @@ const queueCode=compileScript(parse(queueSource).descriptor,{id:'queue',inlineTe
 const Queue=(await import(data(queueCode.replace(/from ['"]([^'"]+)['"]/g,
   (_,path)=>'from "'+(imports[path] || stub)+'"')))).default;
 
-async function mount(t,check,role) {
+async function mount(t,check,role,scenario) {
   const calls=[];
-  globalThis.drawTest={ctx,events:calls,check,role,queue:{sent:0,limit:5,pending:1,remaining:4,enabled:false,
+  globalThis.drawTest={ctx:scenario?.ctx || ctx,requests:[],grants:[],events:calls,check,role:scenario?.role || role,queue:{sent:0,limit:5,pending:1,remaining:4,enabled:false,
     items:[{id:'x',memberId:'demo',name:'虚构顾客',own:false,copied:false,at:new Date()}]}};
   const old=Object.getOwnPropertyDescriptor(navigator,'clipboard');
   Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>calls.push(text)}});
   const root=node('root');
-  const app=role?renderer.createApp(Queue):renderer.createApp(Drawer,{row:{memberId:'demo',name:'虚构顾客'}});
+  const app=role?renderer.createApp(Queue):renderer.createApp(Drawer,{row:{memberId:'demo',name:'虚构顾客',...scenario?.row}});
   app.directive('loading',{});
   app.component('router-link',{setup:(_,c)=>()=>h('a',c.attrs,c.slots.default?.())});
   for (const tag of new Set([...(role?queueSource:source).matchAll(/<(el-[a-z-]+)/g)].map(m=>m[1])))
@@ -79,7 +83,7 @@ async function mount(t,check,role) {
     await el.props.onClick();await setImmediate();await nextTick();
   };
   await setImmediate();await nextTick();
-  if(role)return {click, calls, byText};
+  if(role || scenario)return {click, calls, byText, fields:()=>flatten(root), ...globalThis.drawTest};
   await click('生成回访文案');
   byText('el-checkbox','已核实').props['onUpdate:modelValue'](true);
   await nextTick();
@@ -167,4 +171,50 @@ test('手改后原勾选失效，擅改项目即使重新勾选也不能复制',
   agree.props['onUpdate:modelValue'](true);
   await nextTick();
   assert.ok(byText('el-button','复核并复制').props.disabled);
+});
+
+const first={...ctx, scene:'FIRST_CARE',neverVisited:true,canRegister:true,defaultServiceId:null,
+  options:[],revision:0,consentCheck:'stub',state:'READY'};
+test('首次关怀只有明确点击生成才请求，空项目、不可编辑、保留退订文字',async t=>{
+  const {fields,requests,byText}=await mount(t,()=>{},null,{ctx:first,row:{scene:first.scene,autoGenerate:true}});
+  assert.equal(requests.length,1);
+  assert.equal('serviceId' in requests[0],false);
+  const input=fields().find(e=>e.props.type==='textarea');
+  assert.equal(input.props.readonly,true);
+  assert.doesNotMatch(input.props.modelValue,/上次|护理|余次|到店/);
+  assert.match(input.props.modelValue,/不想再收提醒/);
+  assert.ok(byText('el-checkbox','首次关怀授权'));
+  assert.ok(!byText('el-checkbox','余次'));
+});
+for(const [label,context,row] of [
+  ['只点姓名', first, {scene:first.scene}],
+  ['用途变化',first,{scene:'FOLLOWUP',autoGenerate:true}],
+  ['授权已撤回',{...first,eligible:false,consent:'OPTED_OUT'},{scene:first.scene,autoGenerate:true}],
+  ['需核对项目',{...ctx,defaultServiceId:null,scene:'FOLLOWUP'},{scene:'FOLLOWUP',autoGenerate:true}]
+])test(label+'不自动生成',async t=>{
+  const {requests}=await mount(t,()=>{},null,{ctx:context,row});
+  assert.equal(requests.length,0);
+});
+test('老板主动确认真实凭证后才提交首次关怀授权，店长不可代办',async t=>{
+  const {fields,click,byText,grants,requests}=await mount(t,()=>{},null,{role:'ADMIN',
+    ctx:{...first,eligible:false,consent:'UNKNOWN',grantPurpose:'FOLLOWUP',state:'ACTION'}});
+  const save=()=>byText('el-button','登记首次关怀同意');
+  assert.equal(save().props.disabled,true);
+  await click('刚刚当面同意');
+  fields().find(e=>e.props['aria-label']==='凭证编号').props['onUpdate:modelValue']('DEMO-01');
+  await nextTick();
+  assert.equal(save().props.disabled,true);
+  byText('el-checkbox','已告知').props['onUpdate:modelValue'](true);
+  await nextTick();
+  await click('登记首次关怀同意');
+  assert.equal(grants[0].noticeVersion,'wechat-first-v1');
+  assert.equal(grants[0].action,'ALLOW_FIRST');
+  assert.equal(grants[0].source,'IN_STORE');
+  assert.equal(grants[0].visitCheck,'demo');
+  assert.equal(requests.length,0);
+});
+test('店长可登记拒收，不能办理首次关怀同意',async t=>{
+  const {byText}=await mount(t,()=>{},null,{role:'MANAGER',ctx:{...first,eligible:false,consent:'UNKNOWN',state:'ACTION'}});
+  assert.ok(!byText('el-button','登记首次关怀同意'));
+  assert.ok(byText('el-button','登记拒收'));
 });

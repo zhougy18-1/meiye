@@ -181,7 +181,7 @@ import { useUserStore } from '@/stores/user';
 import { useSystemStore } from '@/stores/system';
 import { useUIStore } from '@/stores/ui';
 import { useRoute } from 'vue-router';
-import { User, UserFilled, ArrowDown, Money, Calendar, PieChart, Operation, Tickets, ChatDotRound, UploadFilled } from '@element-plus/icons-vue';
+import { User, UserFilled, ArrowDown, Money, Calendar, PieChart, Operation, Tickets, ChatDotRound, ChatLineRound, UploadFilled } from '@element-plus/icons-vue';
 import appConfig from '@/config/app.js';
 
 const userStore = useUserStore();
@@ -225,6 +225,7 @@ watch(() => userStore.isLoggedIn, (isLoggedIn) => {
 const menuItems = shallowRef([
   { index: '/transactions', title: '收银', icon: Money, roles: ['ADMIN', 'MANAGER', 'CASHIER'] },
   { index: '/members', title: '会员', icon: User, roles: ['ADMIN', 'MANAGER'] },
+  { index: '/outreach', title: 'AI 回访', icon: ChatLineRound, roles: ['ADMIN', 'MANAGER'] },
   { index: '/appointments', title: '预约', icon: Calendar, roles: ['ADMIN', 'MANAGER', 'STYLIST'] },
   { index: '/my-services', title: '服务记录', icon: Tickets, roles: ['STYLIST'] },
   { index: '/password', title: '账号', icon: User, roles: ['STYLIST', 'CASHIER'] },

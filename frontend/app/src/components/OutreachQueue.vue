@@ -1,5 +1,5 @@
 <template>
-  <details class="queue" v-loading="busy">
+  <details :open="expanded" class="queue" v-loading="busy">
     <summary>微信回访 · {{ queue ? (queue.enabled ? '已开启' : '已关闭') : (error ? '加载失败，展开重试' : '加载中') }}
       <b v-if="queue?.pending">待回标 {{ queue.pending }}</b>
       <span v-else-if="queue">今日已登记 {{ queue.sent }}/{{ queue.limit }}</span>
@@ -13,7 +13,8 @@
       </div>
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <template v-if="queue">
-        <div v-if="admin && usage" class="row">
+        <strong v-if="expanded && !queue.items.length">没有待回标记录</strong>
+        <div v-if="!expanded && admin && usage" class="row">
           <el-button size="small" @click="change(!queue.enabled,false)">{{ queue.enabled?'暂停本店回访':'开启本店回访' }}</el-button>
           <span>{{ usage.enabled?'已启用外部模型':'外部模型关闭' }}</span>
           <el-button v-if="queue.enabled && (usage.configured || usage.policy.modelEnabled)" size="small"
@@ -49,7 +50,8 @@ import {ref,onMounted} from 'vue';
 import {ElMessageBox} from 'element-plus';
 import {useUserStore} from '@/stores/user';
 import {getPending,getAiUsage,markCopy,setPolicy} from '@/api/outreach';
-const emit=defineEmits(['open','tiers']);
+defineProps({expanded:Boolean});
+const emit=defineEmits(['open','tiers','changed']);
 const admin=useUserStore().userRole==='ADMIN';
 const queue=ref(null),usage=ref(null),busy=ref(false),error=ref('');
 const date=value=>new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'short'}).format(new Date(value));
@@ -60,7 +62,8 @@ async function refresh(write) {
     if(typeof write==='function')await write();
     queue.value=await getPending();
     emit('tiers',queue.value.tiers || []);
-    if(admin)usage.value=await getAiUsage();
+    if(typeof write==='function')emit('changed');
+    if(admin)usage.value=await getAiUsage().catch(()=>null);
   } catch(err) {
     emit('tiers',[]);
     queue.value=usage.value=null;

@@ -2,7 +2,7 @@
   <el-drawer :model-value="true" :direction="mobile ? 'btt' : 'rtl'" :size="mobile ? '92%' : '480px'"
     :close-on-click-modal="false" :before-close="close" append-to-body class="outreach-drawer">
     <template #header>
-      <div class="header"><strong>会员回访</strong><span>{{ identity.name }} · {{ identity.phoneLast4 ? '尾号 ' + identity.phoneLast4 : '未留电话' }}</span></div>
+      <div class="header"><strong>{{ firstCare ? '微信首次关怀' : '会员回访' }}</strong><span>{{ identity.name }} · {{ identity.phoneLast4 ? '尾号 ' + identity.phoneLast4 : '未留电话' }}</span></div>
     </template>
     <section v-loading="busy" class="outreach">
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
@@ -10,19 +10,30 @@
       <template v-else>
         <div class="facts">
           <div class="line">
-            <strong>{{ ctx.neverVisited ? '无到店记录' : ctx.daysAbsent + ' 天未到店' }}</strong>
-            <span>{{ ctx.lastVisitAt ? '上次到店 ' + date(ctx.lastVisitAt) : '待核实' }}</span>
+            <strong>{{ ctx.daysAbsent==null ? '日期待核实' : firstCare ? '建档至今 '+ctx.daysAbsent+' 天' : ctx.daysAbsent+' 天未到店' }}</strong>
+            <span>{{ firstCare ? '微信首次关怀' : '微信护理回访' }} · {{ consentLabel }}</span>
           </div>
-          <div v-if="!ctx.sensitive" class="line"><span>全部有效余次</span><b>{{ ctx.remainingUses }} 次</b></div>
-          <div class="line"><span>常做项目</span><b>{{ ctx.frequent || '暂无明确记录' }}</b></div>
-          <div v-if="!ctx.sensitive" class="line"><span>平均间隔 · {{ ctx.visitDays }} 个到店日</span><b>{{ ctx.average ? ctx.average + ' 天' : '样本不足' }}</b></div>
+          <small v-if="firstCare && !showForm">暂无有效到店记录。只作问候，不提项目、到店经历、美容师或余次。</small>
+          <small v-else-if="ctx.lastVisitAt">上次到店 {{ date(ctx.lastVisitAt) }}{{ selected ? ' · '+selected.name : '' }}</small>
+          <small v-if="ctx.grantPurpose && ctx.grantPurpose!==ctx.scene" class="danger">
+            {{ firstCare ? '已有护理回访授权，未覆盖首次关怀。' : '已有首次关怀授权，未覆盖护理回访。' }}新授权会替换原用途。
+          </small>
+          <details>
+            <summary>查看联系记录与限制</summary>
+            <template v-if="!ctx.sensitive && !firstCare">
+              <div class="line"><span>全部有效余次</span><b>{{ ctx.remainingUses }} 次</b></div>
+              <div class="line"><span>常做项目</span><b>{{ ctx.frequent || '暂无明确记录' }}</b></div>
+              <div class="line"><span>平均间隔 · {{ ctx.visitDays }} 个到店日</span><b>{{ ctx.average ? ctx.average + ' 天' : '样本不足' }}</b></div>
+            </template>
           <div class="line"><span>上次手动发送</span><b>{{ date(ctx.lastSentAt) }}</b></div>
           <div class="line"><span>连续未回复</span><b>{{ ctx.silentCount || 0 }} 次</b></div>
           <small>从登记已发开始，满 {{ ctx.replyHours ?? 48 }} 小时才计未回。连续两次后暂停，收到真实回复请登记。</small>
-          <div class="line"><span>微信回访授权</span><b>{{ consentLabel }}</b></div>
+            <div v-for="msg in ctx.checks?.slice(1)" :key="msg"><small>{{ msg }}</small></div>
+          </details>
           <small v-if="!ctx.sensitive && ctx.average && ctx.daysAbsent < ctx.average">还没到平时的到店间隔，建议暂缓联系。</small>
         </div>
-        <el-alert v-if="ctx.reason" type="warning" :title="ctx.reason" :closable="false" />
+        <el-alert v-if="ctx.reason && !(showForm && ctx.state==='ACTION')" type="warning" :title="ctx.reason" :closable="false" />
+        <small v-if="ctx.contactAfter">联系间隔限制至 {{ date(ctx.contactAfter) }}，届时仍需核对其他条件。</small>
         <template v-if="ctx.pending">
           <div class="group">
             <strong>{{ ctx.pending.copied ? '已复制，等待确认' : '复制结果待核实' }}</strong>
@@ -34,7 +45,9 @@
           </div>
         </template>
         <template v-if="ctx.eligible">
-          <div class="group">
+          <details v-if="!firstCare && !ctx.sensitive && !checked" :open="needsChoice && !draft">
+            <summary>{{ needsChoice && !draft ? '核对上次项目' : '调整文案' }}</summary>
+            <div class="group">
             <strong>上次护理项目</strong>
             <el-radio-group v-model="serviceId" class="choices" :disabled="!!checked || edited" @change="clearExtras">
               <el-radio value="">仅写“上次护理”</el-radio>
@@ -57,16 +70,18 @@
               <el-checkbox v-if="!ctx.sensitive" v-model="options.days" :disabled="locked">提及间隔天数</el-checkbox>
             </div>
             <small v-if="selected && !selected.hasUses">没有核实到同项目的可用余次，文案不提次卡。</small>
-          </div>
+            </div>
+          </details>
           <div v-if="!checked" class="line">
             <el-radio-group v-model="tone" size="small" :disabled="edited">
               <el-radio-button value="natural">自然</el-radio-button>
               <el-radio-button value="brief">简短</el-radio-button>
             </el-radio-group>
-            <el-button type="primary" :disabled="edited || busy" @click="run(generate)">{{ draft ? (draft.source === 'local' ? '切换模板' : '换一版') : '生成回访文案' }}</el-button>
+            <el-button type="primary" :disabled="edited || busy" @click="run(generate)">{{ draft ? (draft.source === 'local' ? '切换模板' : '换一版') : firstCare ? '生成关怀文案' : '生成回访文案' }}</el-button>
           </div>
           <div v-if="draft" class="group draft" @copy="blockUnverified" @cut="blockUnverified">
-            <small v-if="ctx.sensitive">本次只提供通用文案，不可手动增加项目详情。</small>
+            <small v-if="firstCare">仅使用已核实的问候语，可切换语气。</small>
+            <small v-else-if="ctx.sensitive">本次只提供通用文案，不可手动增加项目详情。</small>
             <small v-else>允许把“你好”改成“您好”或“你好呀”，也可调整标点和换行。改后请重新核对。</small>
             <div class="line">
               <strong>{{ draft.source === 'model' ? 'AI 草稿' : '门店固定模板' }}</strong>
@@ -74,11 +89,11 @@
             </div>
             <small v-if="draft.reason">{{ draft.reason === 'LIMIT' ? '已达费用或次数限制' : '模型暂不可用或返回异常' }}，已改用门店模板。</small>
             <small v-if="edited">手动编辑中。恢复自动文案后可重新选择项目。</small>
-            <el-input v-model="body" type="textarea" :rows="5" :maxlength="220" :readonly="!!checked || busy || ctx.sensitive"
+            <el-input v-model="body" type="textarea" :rows="5" :maxlength="220" :readonly="!!checked || busy || ctx.sensitive || firstCare"
               aria-label="回访草稿" @input="edited = true" />
             <small v-if="issue" class="danger">{{ issue }}</small>
             <template v-if="!checked">
-              <el-checkbox v-model="reviewed">已核实微信对象、上次项目和授权，无待处理的预约或投诉</el-checkbox>
+              <el-checkbox v-model="reviewed">{{ firstCare ? '已核实微信对象和首次关怀授权，无待处理的预约或投诉' : '已核实微信对象、上次项目和授权，无待处理的预约或投诉' }}</el-checkbox>
               <el-button type="primary" :disabled="!!issue || !reviewed || busy" @click="run(copy)">复核并复制</el-button>
               <small>复核通过即占一个名额。复制失败也要核实未发才能释放。请自行微信发送并回标。</small>
             </template>
@@ -94,21 +109,31 @@
           </div>
         </template>
         <div v-if="!checked" class="group controls">
-          <strong>联系偏好</strong>
+          <strong v-if="!showForm">联系偏好</strong>
           <small v-if="ctx.canRegister === false">请先核实会员身份和联系电话，不能用占位号授权。</small>
-          <div v-if="admin && ctx.canRegister && (ctx.consent !== 'OPTED_IN' || needsLimited)" class="group">
-            <small>仅在顾客明确同意微信回访后登记。拒收后需取得新的同意。</small>
-            <el-select v-model="source" placeholder="选择授权来源">
-              <el-option label="到店确认" value="IN_STORE" />
+          <details v-if="showForm" :open="ctx.state==='ACTION' || (!ctx.state && ctx.consent!=='OPTED_OUT')">
+            <summary v-if="ctx.consent==='OPTED_OUT'">顾客重新同意后，凭新依据登记</summary>
+            <summary v-else>{{ firstCare ? '登记首次关怀授权' : needsLimited ? '登记本次单独同意' : '登记护理回访授权' }}</summary>
+            <div class="group">
+            <small v-if="firstCare">仅同意微信一对一首次关怀。用建档间隔判断联系时机，不提到店经历或护理项目，可随时拒收。</small>
+            <div class="source-line">
+            <el-select v-model="source" placeholder="授权来源" aria-label="授权来源">
+              <el-option label="当面明确同意" value="IN_STORE" />
               <el-option label="微信明确同意" value="WECHAT" />
             </el-select>
-            <el-input v-model="evidenceRef" placeholder="凭证编号，不填电话或聊天内容" :maxlength="64" />
+            <el-button link type="primary" @click="justNow">刚刚当面同意</el-button>
+            </div>
             <el-date-picker v-model="consentedAt" type="datetime" placeholder="实际同意时间（本机时区）" style="width:100%" />
-            <small v-if="needsLimited">本次服务须单独同意（wechat-limited-v1），仅允许使用此次到店日期判断回访时机。不引用项目名、美容师或余次。须另填新凭证，可随时撤回。</small>
-            <small v-else>微信一对一护理回访（wechat-v2）。使用称呼、到店间隔、普通项目、美容师及有无可用余次，可随时拒收。敏感项目不开放。</small>
+            <el-input v-model="evidenceRef" aria-label="凭证编号" placeholder="可追溯凭证编号" :maxlength="64" />
+            <small>3–64 位字母、数字、短横线或下划线。勿填手机号或聊天原文。</small>
+            <small v-if="needsLimited">本次服务须单独同意，仅允许使用此次到店日期判断回访时机。不引用项目名、美容师或余次。须另填新凭证，可随时撤回。</small>
+            <small v-else-if="!firstCare">微信一对一护理回访。使用称呼、到店间隔、普通项目、美容师及有无可用余次，可随时拒收。敏感项目不开放。</small>
             <el-checkbox v-model="scopeChecked">已告知以上用途和范围，并取得明确同意</el-checkbox>
-            <el-button :disabled="!source || !evidenceRef.trim() || !consentedAt || !scopeChecked" @click="preference(needsLimited?'ALLOW_LIMITED':'ALLOW')">{{ needsLimited?'登记本次单独同意':'登记已同意微信回访' }}</el-button>
-          </div>
+            <el-button type="primary" :disabled="!canSave || busy" @click="preference(grantAction)">
+              {{ firstCare ? '登记首次关怀同意' : needsLimited ? '登记本次单独同意' : '登记护理回访同意' }}
+            </el-button>
+            </div>
+          </details>
           <el-button v-if="ctx.limitedApproved" @click="preference('STOP_LIMITED')">撤回本次单独同意</el-button>
           <small v-if="!admin && (ctx.consent !== 'OPTED_IN' || needsLimited)">仅老板可凭授权记录登记同意。</small>
           <div class="actions">
@@ -134,7 +159,7 @@ import { useMediaQuery } from '@vueuse/core';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useUserStore } from '@/stores/user';
 import { getOutreach, setPreference, generateCopy, checkCopy, markCopy, getAiUsage } from '@/api/outreach';
-import { composeMessage, editedMessageIssue, verifiedClipboard } from '@/utils/outreach';
+import { composeFirstCare, composeMessage, editedMessageIssue, verifiedClipboard } from '@/utils/outreach';
 import config from '@/config/app';
 
 const props = defineProps({ row: { type: Object, required: true } });
@@ -143,20 +168,32 @@ const mobile = useMediaQuery('(max-width: 767px)');
 const admin = useUserStore().userRole === 'ADMIN';
 const memberId = props.row.memberId;
 const ctx = ref(null), busy = ref(false), error = ref(''), usage = ref(null);
+const firstCare=computed(()=>ctx.value?.scene==='FIRST_CARE');
+const needsChoice=computed(()=>ctx.value?.options?.length && !ctx.value.defaultServiceId);
 const needsLimited=computed(()=>ctx.value?.consent==='OPTED_IN' && ctx.value.sensitive && !ctx.value.limitedApproved);
+const showForm=computed(()=>admin && ctx.value?.canRegister && (ctx.value.consent!=='OPTED_IN' || needsLimited.value));
 const identity = computed(() => ctx.value || props.row);
 const draft = ref(null), serviceId = ref(''), body = ref(''), tone = ref('natural');
 const source = ref(''), evidenceRef = ref('');
 const consentedAt=ref(null), scopeChecked=ref(false), staffRelay=ref(false);
+const grantAction=computed(()=>firstCare.value?'ALLOW_FIRST':needsLimited.value?'ALLOW_LIMITED':'ALLOW');
+const canSave=computed(()=>source.value && /^[A-Za-z0-9_-]{3,64}$/.test(evidenceRef.value.trim()) &&
+  consentedAt.value && scopeChecked.value);
+function justNow() {
+  source.value='IN_STORE';
+  consentedAt.value=new Date();
+  scopeChecked.value=false;
+}
 const edited = ref(false), reviewed = ref(false), checked = ref(false), copied = ref(false);
 const options = reactive({ uses: false, staff: false, days: false, address: '', sign: false });
 const locked = computed(() => edited.value || checked.value || busy.value);
 const selected = computed(() => ctx.value?.options.find(item => item.id === serviceId.value));
 const consentLabel = computed(() => ({ OPTED_IN: '已同意', UNKNOWN: '待核实', OPTED_OUT: '已拒收' })[ctx.value?.consent]);
-const issue = computed(() => body.value.includes(config.brandName) ? editedMessageIssue(body.value, automatic.value, ctx.value?.sensitive) : '请保留真实门店名称');
+const issue = computed(() => body.value.includes(config.brandName) ? editedMessageIssue(body.value, automatic.value, firstCare.value || ctx.value?.sensitive) : '请保留真实门店名称');
 const date = value => value ? new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '暂无';
-const automatic = computed(() => draft.value ? composeMessage(draft.value.template, selected.value,
-  { ...options, sender: options.sign ? (admin ? '负责人' : '店长') : '', daysAbsent: ctx.value.daysAbsent }, config.brandName) : '');
+const automatic = computed(() => !draft.value ? '' : firstCare.value ?
+  composeFirstCare(draft.value.template, config.brandName) : composeMessage(draft.value.template, selected.value,
+  { ...options, sender: options.sign ? (admin ? '负责人' : '店长') : '', daysAbsent: ctx.value.daysAbsent }, config.brandName));
 watch(automatic, value => { if (!edited.value && !checked.value) body.value = value; });
 watch(body, () => { reviewed.value = false; });
 let active = true;
@@ -203,16 +240,19 @@ async function confirm(text) {
     .then(() => true, () => false);
 }
 async function preference(action) {
-  const questions = { ALLOW_LIMITED:'顾客已单独同意使用本次到店日期做通用回访，并提供了独立凭证？',
-    STOP_LIMITED:'确认撤回这次到店的单独授权并停止使用本次记录？', ALLOW: '确认已取得本人的微信营销回访授权，并可按凭证编号核查？', STOP: '登记拒收后将停止回访，确认继续？',
+  const granting=action===grantAction.value;
+  const questions = {
+    STOP_LIMITED:'确认撤回这次到店的单独授权并停止使用本次记录？', STOP: '登记拒收后将停止回访，确认继续？',
     REPLY: '确认顾客已经回复上一次消息？', PAUSE: '接下来 14 天暂不主动联系？' };
-  if (!await confirm(questions[action])) return;
+  if (granting) {
+    if (!canSave.value) return;
+  } else if (!questions[action] || !await confirm(questions[action])) return;
   await run(async () => {
     await setPreference(memberId, { action, revision: ctx.value.revision,
       ...(action === 'STOP' && { source:staffRelay.value?'STAFF_RELAY':'DIRECT' }),
-      ...(action === 'ALLOW_LIMITED' && {visitCheck:ctx.value.snapshot}),
-      ...(['ALLOW','ALLOW_LIMITED'].includes(action) && { source:source.value, evidenceRef:evidenceRef.value.trim(),
-        consentCheck:ctx.value.consentCheck,consentedAt:consentedAt.value.toISOString(), noticeVersion:action==='ALLOW_LIMITED'?'wechat-limited-v1':'wechat-v2' }) });
+      ...(['ALLOW_LIMITED','ALLOW_FIRST'].includes(action) && {visitCheck:ctx.value.snapshot}),
+      ...(granting && { source:source.value, evidenceRef:evidenceRef.value.trim(),
+        consentCheck:ctx.value.consentCheck,consentedAt:consentedAt.value.toISOString(), noticeVersion:firstCare.value?'wechat-first-v1':action==='ALLOW_LIMITED'?'wechat-limited-v1':'wechat-v2' }) });
     evidenceRef.value = source.value = '';
     await refresh();
   });
@@ -225,6 +265,7 @@ async function generate() {
   const result = await generateCopy({ memberId, snapshot: ctx.value.snapshot, tone: tone.value,
     requestKey: crypto.randomUUID(), ...(serviceId.value && { serviceId: serviceId.value }) });
   if (result.replay) throw new Error('本次操作已处理，未重复生成。请重新核对。');
+  if (result.scene!==ctx.value.scene) throw new Error('回访用途已变化，请重新核对');
   draft.value = { ...result, tone: tone.value };
   body.value = automatic.value;
   if (admin) usage.value = await getAiUsage().catch(() => null);
@@ -258,10 +299,22 @@ async function resolve(id, action, reason) {
     await refresh();
   });
 }
-onMounted(() => run(refresh));
+onMounted(() => run(async()=>{
+  await refresh();
+  // Only an explicit generate button may start a charge. Never retry on refresh.
+  if (active && props.row.autoGenerate && ctx.value.eligible && props.row.scene===ctx.value.scene && !needsChoice.value)
+    await generate();
+}));
 </script>
 
 <style scoped>
+:global(.outreach-drawer .el-drawer__header){margin-bottom:0}
+.source-line{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}
+summary{cursor:pointer;color:#81632a;font-size:14px;line-height:1.65}
+details[open] summary{margin-bottom:10px}
+details .line{margin-block:8px;font-size:13px}
+.outreach details{min-width:0}
+.outreach :deep(.el-checkbox__label){white-space:normal;line-height:1.55;min-width:0}
 .header,.line,.actions,.inputs{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .line,.header{justify-content:space-between}
 .header strong{font-size:19px;color:#493c33}
