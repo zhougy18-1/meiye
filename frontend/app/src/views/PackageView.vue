@@ -450,8 +450,8 @@ const section = ref('holdings');
 const showSummary = ref(false);
 const tabs = computed(() => [
   { id: 'holdings', label: '已有套餐', count: holdings.value.length },
-  ...(canManage.value ? [{ id: 'plans', label: '套餐模板', count: plans.value.length }] : []),
   ...(canViewRecords.value ? [{ id: 'ranking', label: '久未到店排行' }] : []),
+  ...(canManage.value ? [{ id: 'plans', label: '套餐模板', count: plans.value.length }] : []),
 ]);
 watch(tabs, items => { if (!items.some(item => item.id === section.value)) section.value = 'holdings'; });
 
