@@ -1,13 +1,8 @@
 <template>
-  <el-card class="inactivity-ranking" shadow="never">
-    <template #header>
-      <div class="ranking-heading"><strong>久未到店排行</strong><el-button :loading="loading" @click="load">刷新排行</el-button></div>
-    </template>
-    <OutreachQueue ref="outreachQueue" @tiers="tiers = $event" @open="outreachRow = $event" />
-    <p class="ranking-hint">纳入所有未注销会员。有无余次均展示；按最近有效消费或扣次计算，从未消费/扣次按建档日期计算。</p>
-    <div class="tier-counts" aria-label="各档会员人数">
-      <button v-for="item in inactivityTiers" :key="item.value" :class="['tier-count', item.value, { selected: filters.tier === item.value }]" @click="selectTier(item.value)">
-        <span>{{ item.label }} · {{ item.days }}</span><strong>{{ result.counts[item.value] || 0 }} 人</strong>
+  <section class="inactivity-ranking">
+    <div class="tier-counts" aria-label="各档会员人数，再次点击已选分档可取消筛选">
+      <button v-for="item in inactivityTiers" :key="item.value" :aria-pressed="filters.tier === item.value" :class="['tier-count', item.value, { selected: filters.tier === item.value }]" @click="selectTier(item.value)">
+        <span>{{ item.label }}<small>{{ item.days }}</small></span><strong>{{ result.counts[item.value] || 0 }} 人</strong>
       </button>
     </div>
     <el-tag v-if="result.counts.unknown" type="info">日期未记录 {{ result.counts.unknown }} 人</el-tag>
@@ -16,11 +11,17 @@
       <el-select v-model="filters.balance" aria-label="按剩余次数筛选" @change="search">
         <el-option label="全部会员" value="all" /><el-option label="有余次" value="with" /><el-option label="无余次" value="without" />
       </el-select>
-      <el-select v-model="filters.tier" aria-label="按未到店天数筛选" @change="search">
+      <el-select class="tier-select" v-model="filters.tier" aria-label="按未到店天数筛选" @change="search">
         <el-option label="全部分档" value="all" /><el-option v-for="item in inactivityTiers" :key="item.value" :label="`${item.label}（${item.days}）`" :value="item.value" />
       </el-select>
       <el-button native-type="submit" type="primary">查询</el-button>
+      <el-button :loading="loading" @click="load">刷新排行</el-button>
     </el-form>
+    <OutreachQueue ref="outreachQueue" @tiers="tiers = $event" @open="outreachRow = $event" />
+    <details class="ranking-hint">
+      <summary>排行说明</summary>
+      <p>纳入所有未注销会员，有无余次均展示。按最近有效消费或扣次计算，从未消费或扣次按建档日期计算。</p>
+    </details>
     <el-alert v-if="error" :title="error" type="warning" :closable="false" />
     <div class="ranking-list" v-loading="loading">
       <el-empty v-if="!loading && !result.items.length && !error" description="暂无符合条件的会员" :image-size="60" />
@@ -40,7 +41,7 @@
         </div>
       </article>
     </div>
-    <el-pagination v-if="result.total" class="ranking-pagination" layout="prev, pager, next, total" :pager-count="5" :page-size="filters.pageSize" :total="result.total" :current-page="filters.page" @current-change="changePage" />
+    <el-pagination v-if="result.total" class="ranking-pagination" size="small" layout="prev, pager, next, total" :pager-count="5" :page-size="filters.pageSize" :total="result.total" :current-page="filters.page" @current-change="changePage" />
     <OutreachDrawer v-if="outreachRow" :key="outreachRow.memberId" :row="outreachRow" @close="closeOutreach" />
     <el-dialog v-model="detailVisible" title="会员到店详情" width="min(460px, 95vw)" @closed="detail=null">
       <div v-loading="detailLoading" class="ranking-detail">
@@ -49,7 +50,7 @@
       </div>
       <template #footer><el-button @click="detailVisible=false">关闭</el-button></template>
     </el-dialog>
-  </el-card>
+  </section>
 </template>
 <script setup>
 import OutreachQueue from './OutreachQueue.vue';
@@ -89,6 +90,51 @@ defineExpose({ refresh: load });
 onMounted(load);
 </script>
 <style scoped>
-.ranking-heading,.ranking-person,.ranking-duration,.ranking-balance{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.ranking-heading{justify-content:space-between}.ranking-hint,.ranking-muted{color:#6b7472;font-size:13px;line-height:1.6}.ranking-hint{margin:0 0 14px}.tier-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:16px}.tier-count{display:grid;text-align:left;gap:8px;border:1px solid transparent;padding:12px;border-radius:8px;cursor:pointer;font:inherit}.tier-count span{font-size:12px}.tier-count strong{font-size:20px}.normal{background:#e7f4eb;color:#27653d}.attention{background:#fff8d5;color:#786000}.followup{background:#fff0de;color:#9b500b}.risk{background:#fce8e8;color:#9c3030}.tier-count.selected{outline:2px solid currentColor;outline-offset:1px}.ranking-filters{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}.ranking-filters>.el-input{flex:1 1 200px;min-width:0}.ranking-filters>.el-select{width:180px}.ranking-list{min-height:70px}.ranking-row{display:grid;grid-template-columns:minmax(120px,1fr) auto;gap:9px 18px;border-left:4px solid currentColor;border-bottom:1px solid #e7ece9;padding:14px;background:transparent}.ranking-person,.ranking-history,.ranking-balance{color:#33443b}.ranking-person strong{font-size:16px}.ranking-history{display:grid;gap:5px;font-size:13px}.ranking-balance{font-size:13px}.ranking-duration{justify-content:flex-end}.ranking-actions{display:flex;align-items:center;justify-self:end;grid-column:2;flex-wrap:wrap}.ranking-pagination{justify-content:flex-end;margin-top:16px;max-width:100%;overflow-x:auto}.ranking-detail{display:grid;gap:14px;min-height:65px}.el-tag.followup{--el-tag-bg-color:#fff0de;--el-tag-border-color:#efc394;--el-tag-text-color:#9b500b}
-@media(max-width:767px){.tier-counts{grid-template-columns:repeat(2,minmax(0,1fr))}.ranking-filters>.el-input{flex-basis:100%}.ranking-filters>.el-select{width:calc(50% - 5px)}.ranking-row{grid-template-columns:minmax(0,1fr);padding:12px}.ranking-duration{justify-content:flex-start}.ranking-actions{grid-column:1}.ranking-pagination{justify-content:flex-start}.ranking-heading{gap:10px}}
+.inactivity-ranking { min-width: 0; }
+.ranking-hint, .ranking-muted { color: #766e64; font-size: 13px; line-height: 1.6; }
+.ranking-hint { margin: 0 0 10px; }
+.ranking-hint summary { cursor: pointer; }
+.tier-counts { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 12px; margin-bottom: 16px; }
+.tier-count { display: flex; align-items: center; justify-content: space-between; text-align: left; gap: 4px; padding: 12px 16px; border: 1px solid transparent; border-radius: 12px; cursor: pointer; font-size: 14px; }
+.tier-count small { display: block; margin-top: 4px; font-size: 12px; }
+.tier-count strong { font-size: 19px; font-variant-numeric: tabular-nums; }
+.normal { background: #eaf3eb; color: #35674a; }
+.attention { background: #fbf4d4; color: #76611e; }
+.followup { background: #fcebd9; color: #994e16; }
+.risk { background: #fae9e6; color: #963939; }
+.tier-count.selected { border-color: currentColor; box-shadow: inset 0 0 0 1px currentColor; }
+.ranking-filters { display: grid; grid-template-columns: minmax(0,1fr) 130px 180px auto auto; gap: 10px; margin-bottom: 14px; }
+.ranking-filters > * { min-width: 0; margin: 0; }
+.ranking-list { min-height: 70px; border: 1px solid var(--brand-border); background: white; border-radius: 12px; }
+.ranking-row { display: grid; grid-template-columns: 1fr 1fr 2fr 1.3fr auto; align-items: center; gap: 10px; padding: 15px 18px; background: transparent; font-size: 13px; overflow-wrap: anywhere; }
+.ranking-row + .ranking-row { border-top: 1px solid var(--brand-border); }
+.ranking-person, .ranking-history, .ranking-balance, .ranking-duration { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; min-width: 0; }
+.ranking-person, .ranking-history, .ranking-balance { color: #504c45; }
+.ranking-person strong, .ranking-duration strong { font-size: 15px; }
+
+.ranking-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
+.ranking-actions :deep(.el-button) { margin: 0; min-height: 32px; }
+.ranking-pagination { justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; gap: 6px 0; }
+.ranking-detail { display: grid; gap: 14px; min-height: 65px; }
+.el-tag.followup { --el-tag-bg-color:#fff0de; --el-tag-border-color:#efc394; --el-tag-text-color:#9b500b; }
+@container packages (max-width: 850px) {
+  .ranking-row { grid-template-columns: minmax(0, 1fr) auto; padding: 14px; }
+  .ranking-person { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .ranking-duration { align-items: flex-end; }
+  .ranking-history, .ranking-balance { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; gap: 6px 12px; }
+  .ranking-actions { grid-column: 1 / -1; }
+  .ranking-actions :deep(.el-button) { min-height: 38px; }
+  .tier-counts { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  .ranking-filters { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  .ranking-filters > .el-input { grid-column: 1 / -1; }
+  .ranking-filters > .tier-select { display: none; }
+  .ranking-filters { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .ranking-filters > .el-button { padding-inline: 9px; min-height: 36px; }
+  .ranking-filters :deep(.el-select__wrapper) { padding-inline: 8px; }
+}
+@container packages (max-width: 450px) {
+  .tier-count { padding: 10px; font-size: 13px; flex-wrap: wrap; }
+  .tier-count strong { font-size: 15px; }
+  .ranking-pagination { justify-content: center; }
+}
 </style>

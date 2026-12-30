@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { triggerDDL } from '../mysql-trigger.js';
 import { before, after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -119,12 +120,12 @@ test('audit failure rolls back template edit and legacy snapshot backfill', asyn
   const before = await db.packagePlan.findUnique({ where: { id: ids.plan } });
   await db.packageHolding.update({ where: { id: old.id }, data: { serviceIdSnapshot: null, serviceNameSnapshot: null, planActiveSnapshot: null } });
   try {
-    await db.$executeRawUnsafe("CREATE TRIGGER upgrade_template_audit_fail BEFORE INSERT ON ActionLog FOR EACH ROW BEGIN IF NEW.path = 'business:package-plan-edit' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'isolated expected audit failure'; END IF; END");
+    triggerDDL("CREATE TRIGGER upgrade_template_audit_fail BEFORE INSERT ON ActionLog FOR EACH ROW BEGIN IF NEW.path = 'business:package-plan-edit' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'isolated expected audit failure'; END IF; END");
     const result = await call(`/packages/plans/${ids.plan}`, 'PATCH', editBody({ expectedRevision: before.revision })); assert.equal(result.statusCode, 500);
     assert.deepEqual(await db.packagePlan.findUnique({ where: { id: ids.plan } }), before);
     assert.equal((await db.packageHolding.findUnique({ where: { id: old.id } })).serviceIdSnapshot, null);
   } finally {
-    await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS upgrade_template_audit_fail');
+    triggerDDL('DROP TRIGGER IF EXISTS upgrade_template_audit_fail');
     await db.packageHolding.update({ where: { id: old.id }, data: { serviceIdSnapshot: ids.a, serviceNameSnapshot: '虚构护理0', planActiveSnapshot: true } });
   }
 });
@@ -132,16 +133,16 @@ test('multi-use deduction and reversal roll back fully on audit failure', async 
   await db.packageHolding.update({ where: { id: old.id }, data: { remainingUses: 5 } });
   const input = { requestKey: `${key}-fault`, staffId: ids.staff, quantity: 3 };
   try {
-    await db.$executeRawUnsafe("CREATE TRIGGER upgrade_quantity_audit_fail BEFORE INSERT ON ActionLog FOR EACH ROW BEGIN IF NEW.path IN ('business:package-redeem', 'business:package-reverse') THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'isolated expected audit failure'; END IF; END");
+    triggerDDL("CREATE TRIGGER upgrade_quantity_audit_fail BEFORE INSERT ON ActionLog FOR EACH ROW BEGIN IF NEW.path IN ('business:package-redeem', 'business:package-reverse') THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'isolated expected audit failure'; END IF; END");
     await assert.rejects(service.redeem(old.id, input, actor));
     assert.equal((await db.packageHolding.findUnique({ where: { id: old.id } })).remainingUses, 5);
     assert.equal(await db.packageUsage.count({ where: { requestKey: input.requestKey } }), 0);
-  } finally { await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS upgrade_quantity_audit_fail'); }
+  } finally { triggerDDL('DROP TRIGGER IF EXISTS upgrade_quantity_audit_fail'); }
   const result = await service.redeem(old.id, input, actor);
   try {
-    await db.$executeRawUnsafe("CREATE TRIGGER upgrade_quantity_audit_fail BEFORE INSERT ON ActionLog FOR EACH ROW BEGIN IF NEW.path = 'business:package-reverse' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'isolated expected audit failure'; END IF; END");
+    triggerDDL("CREATE TRIGGER upgrade_quantity_audit_fail BEFORE INSERT ON ActionLog FOR EACH ROW BEGIN IF NEW.path = 'business:package-reverse' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'isolated expected audit failure'; END IF; END");
     await assert.rejects(service.reverse(result.usage.id, '虚构故障撤销', actor));
     assert.equal((await db.packageHolding.findUnique({ where: { id: old.id } })).remainingUses, 2);
     assert.equal((await db.packageUsage.findUnique({ where: { id: result.usage.id } })).reversedAt, null);
-  } finally { await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS upgrade_quantity_audit_fail'); }
+  } finally { triggerDDL('DROP TRIGGER IF EXISTS upgrade_quantity_audit_fail'); }
 });

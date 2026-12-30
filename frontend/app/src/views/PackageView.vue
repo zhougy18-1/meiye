@@ -1,181 +1,204 @@
 <template>
   <div class="package-page">
+    <DefineActions v-slot="{ row, compact }">
+      <div class="holding-actions">
+        <el-button :size="compact ? 'small' : 'default'" type="primary" :disabled="!canRedeem(row)" :loading="busyId === row.id" @click="redeem(row)">扣次</el-button>
+        <el-button v-if="canManage" :link="compact" @click="openAudits(row)">审计</el-button>
+        <el-dropdown v-if="canManage" trigger="click">
+          <el-button :link="compact">{{ compact ? '更多' : '更多操作' }}</el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item v-if="!isClosed(row)" @click="toggleStatus(row)">{{ row.status === 'ACTIVE' ? '暂停' : '恢复' }}</el-dropdown-item>
+              <el-dropdown-item v-if="canCloseout(row)" @click="openCloseout(row, 'REFUND')">退款</el-dropdown-item>
+              <el-dropdown-item v-if="canCloseout(row)" @click="openCloseout(row, 'VOID')">作废</el-dropdown-item>
+              <el-dropdown-item v-if="isClosed(row)" @click="removeHolding(row)">删除</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+      </div>
+    </DefineActions>
     <div class="page-heading">
-      <div>
-        <h2>套餐次卡</h2>
-        <p>购买时记一次收款，护理时只扣次数，避免重复计算营业收入。</p>
-      </div>
-      <div v-if="canManage" class="heading-actions">
-        <el-button @click="openPlan()">新建套餐</el-button>
-        <el-button type="primary" @click="openPurchase">办理套餐</el-button>
-      </div>
+      <h2>套餐次卡</h2>
+      <el-button v-if="canManage && section === 'holdings'" type="primary" :icon="Plus" @click="openPurchase">办理套餐</el-button>
+      <el-button v-if="canManage && section === 'plans'" type="primary" :icon="Plus" @click="openPlan()">新建套餐</el-button>
     </div>
+    <nav v-if="canViewRecords" class="package-tabs" aria-label="套餐分区">
+      <button v-for="tab in tabs" :key="tab.id" :aria-label="tab.label" :aria-pressed="section === tab.id" @click="section = tab.id">
+        {{ tab.label }}<small v-if="tab.count != null">{{ tab.count }}</small>
+      </button>
+    </nav>
 
-    <el-alert
-      type="warning"
-      :closable="false"
-      show-icon
-      title="套餐收入使用独立台账，未合并原收银报表；扣次不会再次记收款。退款/作废只变更状态并留痕，套餐与历史扣次不会删除。"
-    />
-
-    <el-card v-if="canManage" shadow="never" class="plan-management">
-      <template #header><div class="plan-management-head"><strong>套餐模板管理</strong><span class="muted">老板可编辑模板；编辑不改变已售次卡权益</span></div></template>
-      <el-table :data="plans" size="small" stripe>
-        <el-table-column label="套餐模板" min-width="180"><template #default="{ row }">{{ row.name }}</template></el-table-column>
-        <el-table-column label="项目" min-width="120"><template #default="{ row }">{{ row.service?.name || '—' }}</template></el-table-column>
-        <el-table-column label="次数" width="80" prop="totalUses" />
-        <el-table-column label="售价" width="90"><template #default="{ row }">¥{{ row.price }}</template></el-table-column>
-        <el-table-column label="状态" width="80"><template #default="{ row }">{{ row.active ? '启用' : '停用' }}</template></el-table-column>
-        <el-table-column label="操作" width="140" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="openPlan(row)">编辑</el-button><el-button link type="danger" @click="removePlan(row)">删除</el-button></template></el-table-column>
-      </el-table>
-    </el-card>
-
-    <div v-if="userStore.userRole !== 'CASHIER'" class="summary-grid">
-      <el-card shadow="never"><span>已售套餐</span><strong>{{ summary.holdingCount || 0 }}</strong></el-card>
-      <el-card shadow="never"><span>套餐实收</span><strong>¥{{ summary.paidAmount || '0.00' }}</strong></el-card>
-      <el-card shadow="never"><span>已核销次数</span><strong>{{ summary.redeemedUses || 0 }}</strong></el-card>
-      <el-card shadow="never"><span>销售套餐剩余</span><strong>{{ summary.remainingUses || 0 }}</strong></el-card>
-      <el-card v-if="summary.openingHoldingCount" shadow="never"><span>期初权益</span><strong>{{ summary.openingHoldingCount }} 份 / {{ summary.openingRemainingUses }} 次</strong></el-card>
-    </div>
-
-    <InactivityRanking v-if="canViewRecords" ref="inactivityRanking" />
-    <div class="toolbar holdings-toolbar">
-      <el-input v-model="keyword" clearable placeholder="搜索顾客、手机号或套餐" class="holdings-search" />
-      <div class="toolbar-actions">
-        <el-button @click="loadAll">刷新</el-button>
-        <el-button v-if="canViewRecords" @click="openServiceRecords">服务记录</el-button>
-      </div>
-    </div>
-
-    <el-table class="holdings-table" :data="filteredHoldings" v-loading="loading" row-key="id" stripe @expand-change="onHoldingExpand">
-      <el-table-column type="expand">
-        <template #default="scope">
-          <div class="usage-panel">
-            <div class="usage-title">使用记录</div>
-            <el-empty v-if="!scope.row.usages?.length" description="还没有扣次记录" :image-size="64" />
-            <el-timeline v-else>
-              <el-timeline-item
-                v-for="usage in scope.row.usages"
-                :key="usage.id"
-                :timestamp="formatDate(usage.usedAt)"
-                :type="usage.reversedAt ? 'info' : 'success'"
-              >
-                <div>
-                  扣 {{ usage.quantity ?? 1 }} 次 · 美容师 {{ usage.staffName || '历史记录未标注' }} · 操作人 {{ usage.usedByName }}
-                  <el-tag v-if="usage.reversedAt" type="info" size="small">已撤销</el-tag>
-                </div>
-                <small v-if="usage.note">备注：{{ usage.note }}</small>
-                <small v-if="usage.reversedAt">撤销原因：{{ usage.reverseReason }}（{{ usage.reversedByName }}）</small>
-                <el-button
-                  v-if="canManage && !usage.reversedAt"
-                  link type="danger" size="small"
-                  @click="reverseUsage(usage)"
-                >撤销本次扣次</el-button>
-              </el-timeline-item>
-            </el-timeline>
-
-            <div v-if="canManage" class="audit-panel" v-loading="auditLoading[scope.row.id]">
-              <div class="usage-title">退款 / 作废审计记录</div>
-              <div v-if="auditErrors[scope.row.id]">
-                <el-alert :title="auditErrors[scope.row.id]" type="warning" :closable="false" />
-                <el-button link @click="loadAudit(scope.row.id, true)">重新加载</el-button>
-              </div>
-              <el-empty v-else-if="!auditMap[scope.row.id]?.length" :description="auditLoading[scope.row.id] ? '正在加载审计记录' : '暂无退款或作废记录'" :image-size="56" />
-              <el-table v-else :data="auditMap[scope.row.id]" size="small" border>
-                <el-table-column label="时间" width="165">
-                  <template #default="{ row }">{{ formatDate(row.occurredAt) }}</template>
-                </el-table-column>
-                <el-table-column label="动作" width="80">
-                  <template #default="{ row }">{{ row.action === 'REFUND' ? '退款' : '作废' }}</template>
-                </el-table-column>
-                <el-table-column label="退款金额" width="105">
-                  <template #default="{ row }">¥{{ row.refundAmount }}</template>
-                </el-table-column>
-                <el-table-column label="剩余次数" width="105">
-                  <template #default="{ row }">{{ row.remainingUsesBefore }} → {{ row.remainingUsesAfter }}</template>
-                </el-table-column>
-                <el-table-column label="前置状态" width="95">
-                  <template #default="{ row }">{{ row.prevStatus }}</template>
-                </el-table-column>
-                <el-table-column label="原因" min-width="150">
-                  <template #default="{ row }">{{ row.reason }}</template>
-                </el-table-column>
-                <el-table-column label="审批人" width="110">
-                  <template #default="{ row }">{{ row.approvedBy }}</template>
-                </el-table-column>
-                <el-table-column label="操作人" width="110">
-                  <template #default="{ row }">{{ row.operatorName }}</template>
-                </el-table-column>
-              </el-table>
-            </div>
-          </div>
-        </template>
-      </el-table-column>
-      <el-table-column label="顾客" min-width="130">
-        <template #default="scope">
-          <strong>{{ scope.row.member.name }}</strong>
-          <div class="muted">{{ scope.row.member.phone || '手机号未填写' }}</div>
-        </template>
-      </el-table-column>
-      <el-table-column label="套餐" min-width="170"><template #default="scope">{{ scope.row.planName }} <el-tag v-if="scope.row.source === 'OPENING'" size="small" type="warning">期初权益</el-tag></template></el-table-column>
-      <el-table-column label="项目" min-width="120">
-        <template #default="scope">{{ scope.row.serviceNameSnapshot || scope.row.plan?.service?.name || '-' }}</template>
-      </el-table-column>
-      <el-table-column label="剩余/总次数" width="125">
-        <template #default="scope"><strong>{{ scope.row.remainingUses }}</strong> / {{ scope.row.totalUses }}</template>
-      </el-table-column>
-      <el-table-column label="实收" width="100">
-        <template #default="scope">¥{{ scope.row.paidAmount }}</template>
-      </el-table-column>
-      <el-table-column label="有效期" min-width="145">
-        <template #default="scope">{{ scope.row.expiresAt ? formatDate(scope.row.expiresAt, true) : '长期有效' }}</template>
-      </el-table-column>
-      <el-table-column label="状态" width="95">
-        <template #default="scope">
-          <el-tag :type="statusType(scope.row)">{{ statusText(scope.row) }}</el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column label="操作" width="290" fixed="right">
-        <template #default="scope">
-          <el-button
-            type="primary" size="small"
-            :disabled="!canRedeem(scope.row)"
-            :loading="busyId === scope.row.id"
-            @click="redeem(scope.row)"
-          >扣次</el-button>
-          <el-button
-            v-if="canManage && !isClosed(scope.row)" size="small"
-            @click="toggleStatus(scope.row)"
-          >{{ scope.row.status === 'ACTIVE' ? '暂停' : '恢复' }}</el-button>
-          <el-button
-            v-if="canManage && canCloseout(scope.row)" size="small" type="warning"
-            @click="openCloseout(scope.row, 'REFUND')"
-          >退款</el-button>
-          <el-button
-            v-if="canManage && canCloseout(scope.row)" size="small" type="danger"
-            @click="openCloseout(scope.row, 'VOID')"
-          >作废</el-button>
-          <el-button v-if="userStore.userRole === 'ADMIN'" size="small" link type="info" @click="openAudits(scope.row)">审计</el-button>
-          <el-button v-if="userStore.userRole === 'ADMIN' && isClosed(scope.row)" size="small" link type="danger" @click="removeHolding(scope.row)">删除</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
-
-    <div class="holdings-cards" v-loading="loading">
-      <el-empty v-if="!filteredHoldings.length" description="暂无套餐" :image-size="50" />
-      <article v-for="row in filteredHoldings" :key="row.id" class="holding-card">
-        <div class="holding-head"><strong>{{ row.member?.name }}</strong><el-tag :type="statusType(row)">{{ statusText(row) }}</el-tag></div>
-        <div>{{ row.planName }} · {{ row.serviceNameSnapshot || row.plan?.service?.name || '—' }}</div>
-        <div class="muted">{{ row.member?.phone || '手机号未填写' }} · 剩余 {{ row.remainingUses }} / {{ row.totalUses }} 次</div>
-        <div class="holding-actions">
-          <el-button type="primary" :disabled="!canRedeem(row)" :loading="busyId === row.id" @click="redeem(row)">扣次</el-button>
-          <el-button v-if="canManage && !isClosed(row)" @click="toggleStatus(row)">{{ row.status === 'ACTIVE' ? '暂停' : '恢复' }}</el-button>
-          <el-button v-if="canManage && canCloseout(row)" @click="openCloseout(row, 'REFUND')">退款</el-button>
-          <el-button v-if="canManage && canCloseout(row)" @click="openCloseout(row, 'VOID')">作废</el-button>
-          <el-button v-if="canManage" @click="openAudits(row)">审计</el-button>
-          <el-button v-if="userStore.userRole === 'ADMIN' && isClosed(row)" type="danger" link @click="removeHolding(row)">删除</el-button>
+    <section v-if="section === 'plans' && canManage" class="plan-management" v-loading="loading">
+      <div class="toolbar">
+        <el-input v-model="planKeyword" clearable :prefix-icon="Search" placeholder="搜索套餐模板或项目" class="holdings-search" />
+        <div class="toolbar-actions">
+          <el-select v-model="planFilter" aria-label="模板状态" style="width: 120px">
+            <el-option label="全部状态" value="all" /><el-option label="启用" value="active" /><el-option label="停用" value="inactive" />
+          </el-select>
+          <el-button @click="loadAll">刷新</el-button>
         </div>
-      </article>
+      </div>
+      <div class="list-surface">
+        <div class="plan-row plan-header"><span>套餐模板 / 项目</span><span>次数</span><span>有效期</span><span>售价</span><span>状态</span><span>操作</span></div>
+        <el-empty v-if="!filteredPlans.length" description="暂无符合条件的模板" :image-size="60" />
+        <article v-for="row in pagePlans" :key="row.id" class="plan-row">
+          <div class="plan-title"><strong>{{ row.name }}</strong><small>{{ row.service?.name || '—' }}</small></div>
+          <span class="plan-uses">{{ row.totalUses }} 次</span>
+          <span class="plan-time">{{ row.validDays ? row.validDays + ' 天' : '长期有效' }}</span>
+          <strong class="plan-price">¥{{ row.price }}</strong>
+          <div class="plan-state"><el-tag :type="row.active ? 'success' : 'info'" size="small">{{ row.active ? '启用' : '停用' }}</el-tag></div>
+          <div class="plan-actions">
+            <el-button link type="primary" @click="openPlan(row)">编辑</el-button>
+            <el-button link type="danger" @click="removePlan(row)">删除</el-button>
+          </div>
+        </article>
+      </div>
+      <small>编辑模板不会改变已售次卡权益。</small>
+    </section>
+
+    <InactivityRanking v-if="canViewRecords && section === 'ranking'" ref="inactivityRanking" />
+
+    <section v-if="section === 'holdings'">
+      <div class="toolbar holdings-toolbar">
+        <el-input v-model="keyword" :prefix-icon="Search" clearable placeholder="搜索顾客、手机号或套餐" class="holdings-search" />
+        <div class="toolbar-actions">
+          <el-button :aria-expanded="showSummary" @click="showSummary = !showSummary">{{ showSummary ? '收起概览' : '套餐概览' }}</el-button>
+          <el-button @click="loadAll">刷新</el-button>
+          <el-button v-if="canViewRecords" @click="openServiceRecords">服务记录</el-button>
+        </div>
+      </div>
+
+      <div v-if="showSummary" class="overview">
+        <div v-if="userStore.userRole !== 'CASHIER'" class="summary-grid">
+          <el-card shadow="never"><span>已售套餐</span><strong>{{ summary.holdingCount || 0 }}</strong></el-card>
+          <el-card shadow="never"><span>套餐实收</span><strong>¥{{ summary.paidAmount || '0.00' }}</strong></el-card>
+          <el-card shadow="never"><span>已核销次数</span><strong>{{ summary.redeemedUses || 0 }}</strong></el-card>
+          <el-card shadow="never"><span>销售套餐剩余</span><strong>{{ summary.remainingUses || 0 }}</strong></el-card>
+          <el-card v-if="summary.openingHoldingCount" shadow="never"><span>期初权益</span><strong>{{ summary.openingHoldingCount }} 份 / {{ summary.openingRemainingUses }} 次</strong></el-card>
+        </div>
+        <p class="muted">套餐收入使用独立台账，未合并原收银报表。购买时记一次收款，扣次不重复记收入。退款或作废只变更状态并留痕，保留套餐与历史扣次。</p>
+      </div>
+      <el-table class="holdings-table list-surface" :data="pageHoldings" v-loading="loading" row-key="id" @expand-change="onHoldingExpand">
+        <el-table-column type="expand">
+          <template #default="scope">
+            <div class="usage-panel">
+              <div class="usage-title">使用记录</div>
+              <el-empty v-if="!scope.row.usages?.length" description="还没有扣次记录" :image-size="64" />
+              <el-timeline v-else>
+                <el-timeline-item
+                  v-for="usage in scope.row.usages"
+                  :key="usage.id"
+                  :timestamp="formatDate(usage.usedAt)"
+                  :type="usage.reversedAt ? 'info' : 'success'"
+                >
+                  <div>
+                    扣 {{ usage.quantity ?? 1 }} 次 · 美容师 {{ usage.staffName || '历史记录未标注' }} · 操作人 {{ usage.usedByName }}
+                    <el-tag v-if="usage.reversedAt" type="info" size="small">已撤销</el-tag>
+                  </div>
+                  <small v-if="usage.note">备注：{{ usage.note }}</small>
+                  <small v-if="usage.reversedAt">撤销原因：{{ usage.reverseReason }}（{{ usage.reversedByName }}）</small>
+                  <el-button
+                    v-if="canManage && !usage.reversedAt"
+                    link type="danger" size="small"
+                    @click="reverseUsage(usage)"
+                  >撤销本次扣次</el-button>
+                </el-timeline-item>
+              </el-timeline>
+
+              <div v-if="canManage" class="audit-panel" v-loading="auditLoading[scope.row.id]">
+                <div class="usage-title">退款 / 作废审计记录</div>
+                <div v-if="auditErrors[scope.row.id]">
+                  <el-alert :title="auditErrors[scope.row.id]" type="warning" :closable="false" />
+                  <el-button link @click="loadAudit(scope.row.id, true)">重新加载</el-button>
+                </div>
+                <el-empty v-else-if="!auditMap[scope.row.id]?.length" :description="auditLoading[scope.row.id] ? '正在加载审计记录' : '暂无退款或作废记录'" :image-size="56" />
+                <el-table v-else :data="auditMap[scope.row.id]" size="small" border>
+                  <el-table-column label="时间" width="165">
+                    <template #default="{ row }">{{ formatDate(row.occurredAt) }}</template>
+                  </el-table-column>
+                  <el-table-column label="动作" width="80">
+                    <template #default="{ row }">{{ row.action === 'REFUND' ? '退款' : '作废' }}</template>
+                  </el-table-column>
+                  <el-table-column label="退款金额" width="105">
+                    <template #default="{ row }">¥{{ row.refundAmount }}</template>
+                  </el-table-column>
+                  <el-table-column label="剩余次数" width="105">
+                    <template #default="{ row }">{{ row.remainingUsesBefore }} → {{ row.remainingUsesAfter }}</template>
+                  </el-table-column>
+                  <el-table-column label="前置状态" width="95">
+                    <template #default="{ row }">{{ row.prevStatus }}</template>
+                  </el-table-column>
+                  <el-table-column label="原因" min-width="150">
+                    <template #default="{ row }">{{ row.reason }}</template>
+                  </el-table-column>
+                  <el-table-column label="审批人" width="110">
+                    <template #default="{ row }">{{ row.approvedBy }}</template>
+                  </el-table-column>
+                  <el-table-column label="操作人" width="110">
+                    <template #default="{ row }">{{ row.operatorName }}</template>
+                  </el-table-column>
+                </el-table>
+              </div>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="顾客" min-width="130">
+          <template #default="scope">
+            <strong>{{ scope.row.member.name }}</strong>
+            <div class="muted">{{ scope.row.member.phone || '手机号未填写' }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="套餐 / 项目" min-width="145">
+          <template #default="scope">{{ scope.row.planName }} <el-tag v-if="scope.row.source === 'OPENING'" size="small" type="warning">期初权益</el-tag>
+            <small>{{ scope.row.serviceNameSnapshot || scope.row.plan?.service?.name || '—' }}</small>
+          </template>
+        </el-table-column>
+        <el-table-column label="剩余 / 总次" width="110">
+          <template #default="scope"><strong>{{ scope.row.remainingUses }}</strong> / {{ scope.row.totalUses }}</template>
+        </el-table-column>
+        <el-table-column label="实收" width="102">
+          <template #default="scope">¥{{ scope.row.paidAmount }}</template>
+        </el-table-column>
+        <el-table-column label="有效期" width="134">
+          <template #default="scope">{{ scope.row.expiresAt ? formatDate(scope.row.expiresAt, true) : '长期有效' }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="95">
+          <template #default="scope">
+            <el-tag :type="statusType(scope.row)">{{ statusText(scope.row) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" :width="canManage ? 180 : 84">
+          <template #default="scope">
+            <HoldingActions :row="scope.row" :compact="true" />
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="holdings-cards" v-loading="loading">
+        <el-empty v-if="!filteredHoldings.length" description="暂无套餐" :image-size="50" />
+        <article v-for="row in pageHoldings" :key="row.id" class="holding-card">
+          <div class="holding-head"><strong>{{ row.member?.name }}</strong><el-tag :type="statusType(row)">{{ statusText(row) }}</el-tag></div>
+          <div>{{ row.planName }} · {{ row.serviceNameSnapshot || row.plan?.service?.name || '—' }}</div>
+          <div class="muted">{{ row.member?.phone || '手机号未填写' }} · 剩余 {{ row.remainingUses }} / {{ row.totalUses }} 次</div>
+          <div class="muted">实收 ¥{{ row.paidAmount }} · {{ row.expiresAt ? formatDate(row.expiresAt, true) + ' 到期' : '长期有效' }}<span v-if="row.source === 'OPENING'"> · 期初权益</span></div>
+          <details v-if="row.usages?.length" class="usage-mobile">
+            <summary>使用记录 · {{ row.usages.length }}</summary>
+            <div v-for="usage in row.usages" :key="usage.id">
+              <small>{{ formatDate(usage.usedAt) }} · 扣 {{ usage.quantity ?? 1 }} 次 · {{ usage.staffName || '未标注美容师' }} · 操作人 {{ usage.usedByName }}</small>
+              <small v-if="usage.note">{{ usage.note }}</small>
+              <small v-if="usage.reversedAt">已撤销 · {{ usage.reverseReason }}（{{ usage.reversedByName }}）</small>
+              <el-button v-else-if="canManage" link type="danger" @click="reverseUsage(usage)">撤销本次扣次</el-button>
+            </div>
+          </details>
+          <HoldingActions :row="row" :compact="false" />
+        </article>
+      </div>
+
+    </section>
+    <div v-if="section !== 'ranking' && listCount" class="list-footer">
+      <span>共 {{ listCount }} {{ section === 'plans' ? '个模板' : '份套餐' }}</span>
+      <el-pagination v-if="listCount > pageSize" :key="section" v-model:current-page="pages[section]" :page-size="pageSize"
+        size="small" :pager-count="5" layout="prev, pager, next" :total="listCount" />
     </div>
 
     <el-dialog v-model="recordsDialog" title="服务记录" width="min(900px, 96vw)">
@@ -342,7 +365,9 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { createReusableTemplate } from '@vueuse/core';
+import { Plus, Search } from '@element-plus/icons-vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useUserStore } from '@/stores/user';
 import { getMembers } from '@/api/member.js';
@@ -356,6 +381,7 @@ import InactivityRanking from '@/components/InactivityRanking.vue';
 import { validatePackagePlan, validRedeemQuantity, definitiveRedeemRejection } from '@/utils/packageUpgrade.js';
 import { createLazyAuditLoader } from '@/utils/lazyAudit.js';
 
+const [DefineActions, HoldingActions] = createReusableTemplate();
 const userStore = useUserStore();
 const canManage = computed(() => userStore.userRole === 'ADMIN');
 const canViewRecords = computed(() => ['ADMIN', 'MANAGER'].includes(userStore.userRole));
@@ -419,6 +445,35 @@ const filteredHoldings = computed(() => {
   return holdings.value.filter(item => [item.member?.name, item.member?.phone, item.planName, item.serviceNameSnapshot || item.plan?.service?.name]
     .some(value => String(value || '').toLowerCase().includes(key)));
 });
+
+const section = ref('holdings');
+const showSummary = ref(false);
+const tabs = computed(() => [
+  { id: 'holdings', label: '已有套餐', count: holdings.value.length },
+  ...(canViewRecords.value ? [{ id: 'ranking', label: '久未到店排行' }] : []),
+  ...(canManage.value ? [{ id: 'plans', label: '套餐模板', count: plans.value.length }] : []),
+]);
+watch(tabs, items => { if (!items.some(item => item.id === section.value)) section.value = 'holdings'; });
+
+const planKeyword = ref('');
+const planFilter = ref('all');
+const filteredPlans = computed(() => {
+  const key = planKeyword.value.trim().toLowerCase();
+  return plans.value.filter(row => (planFilter.value === 'all' || row.active === (planFilter.value === 'active'))
+    && [row.name, row.service?.name].some(text => (text || '').toLowerCase().includes(key)));
+});
+const pageSize = 10;
+const pages = reactive({ holdings: 1, plans: 1 });
+const listCount = computed(() => section.value === 'plans' ? filteredPlans.value.length : filteredHoldings.value.length);
+function pageRows(rows, key, filters) {
+  watch(filters, () => { pages[key] = 1; });
+  watch(() => rows.value.length, count => {
+    pages[key] = Math.min(pages[key], Math.ceil(count / pageSize) || 1);
+  });
+  return computed(() => rows.value.slice((pages[key] - 1) * pageSize, pages[key] * pageSize));
+}
+const pageHoldings = pageRows(filteredHoldings, 'holdings', [keyword]);
+const pagePlans = pageRows(filteredPlans, 'plans', [planKeyword, planFilter]);
 
 async function loadAll() {
   loading.value = true;
@@ -632,40 +687,75 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.package-page { display: grid; gap: 18px; }
-.plan-management-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.page-heading, .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.page-heading h2 { margin: 0 0 6px; }
-.page-heading p, .muted, small { color: #909399; margin: 0; }
-.heading-actions { display: flex; }
-.holdings-search { max-width: 320px; min-width: 160px; }
-.toolbar-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
-.toolbar-actions :deep(.el-button + .el-button) { margin-left: 0; }
-.summary-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-.summary-grid :deep(.el-card__body) { display: flex; flex-direction: column; gap: 8px; }
-.summary-grid strong { font-size: 26px; color: var(--el-color-primary); }
+.package-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; container: packages / inline-size; color: var(--brand-ink); }
+.page-heading, .toolbar, .list-footer, .holding-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.page-heading h2 { margin: 0; font-size: 22px; }
+.package-tabs { display: flex; gap: 30px; border-bottom: 1px solid var(--brand-border); }
+.package-tabs button { display: flex; align-items: center; gap: 7px; padding: 7px 1px 13px; margin-bottom: -1px; border: 0; border-bottom: 3px solid transparent; background: transparent; cursor: pointer; color: #726b60; font-size: 15px; }
+.package-tabs button[aria-pressed=true] { border-color: var(--brand-emphasis); color: var(--brand-ink); font-weight: 600; }
+.package-tabs small { background: #f1eee7; padding: 2px 7px; border-radius: 12px; margin: 0; font-weight: 500; }
+.package-tabs button[aria-pressed=true] small { background: #eee3ca; color: #745821; }
+.toolbar { margin-bottom: 16px; }
+.muted, small, .list-footer { color: #746e65; margin: 0; font-size: 13px; line-height: 1.55; }
+.holdings-search { max-width: 365px; min-width: 0; }
+.toolbar-actions, .holding-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.toolbar-actions { margin-left: auto; justify-content: flex-end; flex-shrink: 0; }
+.toolbar-actions :deep(.el-button + .el-button), .holding-actions :deep(.el-button + .el-button) { margin-left: 0; }
+.list-surface, .holding-card { border: 1px solid var(--brand-border); background: var(--brand-surface); border-radius: 12px; }
+.holdings-table :deep(.el-table__inner-wrapper::before) { display: none; }
+.list-footer { flex-wrap: wrap; }
+.plan-row { display: grid; grid-template-columns: minmax(0, 2.5fr) .75fr 1fr 1.1fr .75fr 95px; align-items: center; gap: 14px; padding: 14px 20px; overflow-wrap: anywhere; font-size: 14px; }
+.plan-row + .plan-row { border-top: 1px solid var(--brand-border); }
+.plan-header { background: #f7f4ee; color: #635d55; border-radius: 12px 12px 0 0; font-size: 13px; }
+.plan-title small { margin: 3px 0 0; }
+.plan-management > small { margin-top: 12px; }
+.plan-actions, .plan-header span:last-child { text-align: right; }
+.plan-price { font-variant-numeric: tabular-nums; }
+.overview { margin-bottom: 16px; }
+.summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); gap: 10px; margin-bottom: 10px; }
+.summary-grid :deep(.el-card__body) { display: grid; gap: 6px; padding: 14px; font-size: 13px; overflow-wrap: anywhere; }
+.summary-grid strong { font-size: 18px; color: var(--brand-emphasis); }
 .usage-panel { padding: 12px 36px; max-width: 900px; }
 .usage-title { font-weight: 600; margin-bottom: 12px; }
 .audit-panel { margin-top: 22px; border-top: 1px dashed #e4e7ed; padding-top: 18px; }
 .records-cards { display: none; }
 .holdings-cards { display: none; }
-.holding-card { display: grid; gap: 10px; padding: 16px; border: 1px solid #e4e7ed; border-radius: 8px; }
-.holding-head { display: flex; align-items: center; justify-content: space-between; }
-.holding-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.holding-actions :deep(.el-button + .el-button) { margin-left: 0; }
+.holding-card { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; padding: 14px; font-size: 14px; overflow-wrap: anywhere; }
+.holding-head { font-size: 16px; }
+.holding-actions { padding-top: 2px; }
+.usage-mobile summary { cursor: pointer; color: var(--brand-emphasis); }
 .record-card { display: grid; gap: 6px; padding: 12px 0; border-bottom: 1px solid #e4e7ed; }
 .record-card > div:first-child { display: flex; justify-content: space-between; }
 small { display: block; margin: 4px 0; }
-@media (max-width: 767px) {
-  .page-heading, .toolbar { align-items: stretch; flex-direction: column; }
+@container packages (max-width: 984px) {
+  .holdings-table { display: none; }
+  .holdings-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 12px; align-items: start; }
+}
+@container packages (max-width: 710px) {
+  .toolbar { flex-direction: column; align-items: stretch; gap: 10px; }
   .holdings-search { max-width: none; width: 100%; }
-  .toolbar-actions { margin-left: 0; }
-  .summary-grid { grid-template-columns: repeat(2, 1fr); }
-  .heading-actions > * { flex: 1; }
+  .toolbar-actions { margin-left: 0; justify-content: space-between; gap: 6px; }
+  .toolbar-actions :deep(.el-button), .holding-actions :deep(.el-button) { padding-inline: 10px; min-height: 38px; }
+  .plan-row { grid-template-columns: auto 1fr auto; gap: 9px; padding: 14px; font-size: 13px; }
+  .plan-header { display: none; }
+  .plan-header + .plan-row { border-top: none; }
+  .plan-title { grid-column: 1 / 3; font-size: 15px; }
+  .plan-state { grid-area: 1 / 3; justify-self: end; }
+  .plan-time::before { content: "· "; }
+  .plan-uses, .plan-time { color: #6f685f; }
+  .plan-price { justify-self: end; font-size: 15px; }
+  .plan-actions { grid-column: 1 / -1; }
+  .plan-actions :deep(.el-button) { min-height: 32px; padding-inline: 5px; }
+}
+@container packages (max-width: 470px) {
+  .package-tabs { gap: 0; justify-content: space-between; }
+  .package-tabs button { font-size: 14px; gap: 0; }
+  .package-tabs small { display: none; }
+  .list-footer { justify-content: center; }
+  .toolbar-actions :deep(.el-button), .holding-actions :deep(.el-button) { flex: 1; padding-inline: 6px; font-size: 13px; }
+}
+@media (max-width: 767px) {
   .records-table { display: none; }
   .records-cards { display: block; max-height: 50vh; overflow-y: auto; }
-  .holdings-table { display: none; }
-  .holdings-cards { display: grid; gap: 12px; }
-  .plan-management-head { align-items: flex-start; flex-direction: column; }
 }
 </style>
