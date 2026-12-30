@@ -9,7 +9,7 @@ import { createPackageService } from '../../src/services/packages.js';
 import memberRoutes from '../../src/routes/members.js';
 import outreachRoutes from '../../src/routes/outreach.js';
 import { enforceShopAccess } from '../../src/utils/shopAccess.js';
-import { fallback } from '../../src/services/outreachWriter.js';
+import { fallback, firstFallback } from '../../src/services/outreachWriter.js';
 import { NOTICE, SCOPE, contactHistory, RESPONSE_WINDOW } from '../../src/services/outreachPolicy.js';
 import { shopTodayRange } from '../../src/utils/shopTime.js';
 import { DAY } from '../../src/services/outreachContext.js';
@@ -83,12 +83,12 @@ before(async () => {
       return policy && {...policy,modelEnabled:policy.enabled && mode!=='local'};
     }
   }}});
-  app.register(outreachRoutes,{prefix:'/api/ai', db:simulated, writer:async tone=>{
+  app.register(outreachRoutes,{prefix:'/api/ai', db:simulated, writer:async (tone,scene)=>{
     calls.push(tone);
     if (typeof mode === 'function') await mode();
     if(mode === 'timeout') throw new Error('do not log');
     if(mode === 'review') return {state:'FAILED',errorCode:'REVIEW'};
-    return { state:'SUCCEEDED',template:fallback[tone], inputTokens:100,outputTokens:60,costMicros:68 };
+    return { state:'SUCCEEDED',template:scene==='FIRST_CARE' && mode!=='bad-first' ? firstFallback[tone] : fallback[tone], inputTokens:100,outputTokens:60,costMicros:68 };
   }});
   await app.ready();
 });
@@ -337,6 +337,7 @@ test('逐接口四角色与匿名矩阵，店长不能恢复授权或开关，�
     for(const [method,path,payload,valid] of [
       ['GET','/outreach/'+memberId,undefined,200],
       ['GET','/pending',undefined,200],
+      ['GET','/workbench',undefined,200],
       ['PATCH','/outreach/'+memberId,{action:'REPLY',revision:0},409],
       ['POST','/copy',{memberId,tone:'natural',requestKey:randomUUID(),snapshot:'1'.repeat(64)},409],
       ['POST','/copy/fake/check',{staff:false,uses:false},404],
@@ -796,4 +797,143 @@ test('清除核查分离回访残留与旧版业务快照，收银预约及审�
   const data=JSON.stringify([events,calls,ok(await api('GET','/pending')),audit.filter(a=>a.targetType==='outreach')]);
   for(const term of ['虚构会员',evidenceRef,phone,'小美','水润补水护理','不得外传'])assert.ok(!data.includes(term));
   ok(await event(c.id,'DISMISS'));
+});
+
+const board=async(role='ADMIN')=>ok(await api('GET','/workbench',undefined,role));
+const boardRow=async(id=memberId)=>(await board()).items.find(row=>row.memberId===id);
+async function noVisits() {
+  await db.packageUsage.deleteMany({where:{holdingId:prefix}});
+  await db.member.update({where:{id:memberId},data:{registrationDate:past(38)}});
+}
+async function firstProof(id=memberId) {
+  const ctx=ok(await read(id));
+  return proof(id,{noticeVersion:'wechat-first-v1',visitCheck:ctx.snapshot,
+    consentedAt:new Date(Date.now()-1000).toISOString()});
+}
+const firstDraft=(extra={})=>draft({serviceId:undefined,...extra});
+const firstCheck=(id,extra={})=>check(id,'ADMIN',{uses:false,serviceId:undefined,...extra});
+
+test('工作台只读脱敏，护理授权不能用于首次关怀，重新核实需专门用途和凭证',async()=>{
+  const ref='care-proof-'+randomUUID().replace(/[0-9]/g,'x');
+  ok(await consent('ALLOW',0,'ADMIN',memberId,{evidenceRef:ref}));
+  const list=await board('MANAGER');
+  assert.equal(list.items.find(r=>r.memberId===memberId).state,'READY');
+  assert.doesNotMatch(JSON.stringify(list),/13900000001|小美|不得外传|水润|care-proof|contactKey|evidence|snapshot|consentCheck/);
+  assert.equal((await api('GET','/workbench?memberId=x')).status,400);
+  await noVisits();
+  const ctx=ok(await read());
+  assert.equal(ctx.grantPurpose,'FOLLOWUP');
+  assert.equal(ctx.consent,'UNKNOWN');
+  assert.equal(ctx.scene,'FIRST_CARE');
+  assert.equal(ctx.daysAbsent,38);
+  assert.equal(ctx.remainingUses,undefined);
+  assert.deepEqual(ctx.options,[]);
+  assert.equal((await boardRow()).state,'ACTION');
+  assert.equal((await firstDraft()).status,409);
+  const record=await firstProof();
+  for (const role of ['ANON','CASHIER','STYLIST','MANAGER']) {
+    assert.equal((await consent('ALLOW_FIRST',1,role,memberId,record)).status,role==='ANON'?401:403);
+  }
+  const grant=patch=>consent('ALLOW_FIRST',1,'ADMIN',memberId,{...record,...patch});
+  assert.equal((await grant({noticeVersion:NOTICE})).status,400);
+  assert.equal((await grant({visitCheck:undefined})).status,400);
+  assert.equal((await grant({evidenceRef:ref})).status,409);
+  assert.equal((await grant({consentedAt:past(1).toISOString()})).status,409);
+  assert.equal((await find()).length,0);
+  ok(await grant({}));
+  const row=await db.outreachConsentEvent.findFirst({where:{action:'ALLOW_FIRST',recordedBy:actor('ADMIN')}});
+  assert.equal(row.channel,'WECHAT');
+  assert.equal(row.allowedInfo,'REGISTRATION_GAP_ONLY');
+  assert.equal(row.purpose,'FIRST_CARE');
+  assert.equal((await boardRow()).state,'READY');
+  assert.equal((await draft()).status,409);
+  const copy=ok(await firstDraft());
+  assert.equal(copy.source,'model');
+  assert.equal(copy.scene,'FIRST_CARE');
+  assert.doesNotMatch(copy.body,/上次|再来|护理|项目|余次|小美|SERVICE|虚构|到店/);
+  for(const extra of [{uses:true},{staff:true},{serviceId}]) assert.equal((await firstCheck(copy.id,extra)).status,409);
+  assert.equal((await board()).pending,0);
+  ok(await firstCheck(copy.id));
+  assert.equal((await boardRow()).state,'PENDING');
+  ok(await event(copy.id,'DISMISS'));
+  assert.equal((await boardRow()).state,'READY');
+});
+
+test('首次关怀与护理回访同号互斥，跨日占位、间隔与拒收共用，拒收优先',async()=>{
+  await db.member.create({data:{id:otherId,name:'虚构首访',phone:'+86'+phone,registrationDate:past(38)}});
+  ok(await consent());
+  ok(await consent('ALLOW_FIRST',0,'ADMIN',otherId,await firstProof(otherId)));
+  const regular=ok(await draft());
+  const first=ok(await firstDraft({memberId:otherId,snapshot:ok(await read(otherId)).snapshot}));
+  const race=await Promise.all([check(regular.id),firstCheck(first.id)]);
+  assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);
+  const id=race[0].status===200 ? regular.id : first.id;
+  await db.aiCall.update({where:{id},data:{copyCheckedAt:past(2)}});
+  assert.equal((await board()).pending,1);
+  for(const mid of [memberId,otherId])assert.equal((await boardRow(mid)).state,'PENDING');
+  ok(await event(id,'RECONCILE_SENT'));
+  for(const mid of [memberId,otherId]){
+    const row=await boardRow(mid);
+    assert.equal(row.state,'BLOCKED');
+    assert.match(row.reason,/14 天/);
+    assert.ok(row.contactAfter);
+  }
+  ok(await consent('STOP',ok(await read()).revision,'MANAGER'));
+  for(const mid of [memberId,otherId]) assert.match((await boardRow(mid)).reason,/拒收/);
+});
+
+test('到店发生后首次关怀授权不转为护理授权，旧复核和登记快照均失效',async()=>{
+  assert.equal((await consent('ALLOW_FIRST',0,'ADMIN',memberId,await firstProof())).status,409);
+  await noVisits();
+  ok(await consent('ALLOW_FIRST',0,'ADMIN',memberId,await firstProof()));
+  const copy=ok(await firstDraft());
+  const proofBefore=await firstProof();
+  await db.packageUsage.create({data:{holdingId:prefix,requestKey:prefix+'chg',usedBy:prefix,usedByName:'虚构',usedAt:past(33),quantity:1}});
+  assert.equal((await firstCheck(copy.id)).status,409);
+  const ctx=ok(await read());
+  assert.equal(ctx.scene,'FOLLOWUP');
+  assert.equal(ctx.consent,'UNKNOWN');
+  assert.equal(ctx.eligible,false);
+  assert.equal((await consent('ALLOW_FIRST',1,'ADMIN',memberId,{...proofBefore,consentedAt:new Date().toISOString()})).status,409);
+  assert.equal((await draft()).status,409);
+  assert.equal((await boardRow()).state,'ACTION');
+});
+
+test('首次关怀错误模型内容只降级到安全问候，审核拒绝和生成期间撤回均停止',async()=>{
+  await noVisits();
+  ok(await consent('ALLOW_FIRST',0,'ADMIN',memberId,await firstProof()));
+  for(mode of ['bad-first','timeout','local']){
+    const result=ok(await firstDraft());
+    assert.equal(result.source,'local');
+    assert.equal(result.body,firstFallback.natural);
+  }
+  mode='review';
+  assert.equal((await firstDraft()).status,422);
+  mode=async()=>{ok(await consent('STOP',1,'MANAGER'));};
+  assert.equal((await firstDraft()).status,409);
+  assert.match((await boardRow()).reason,/拒收/);
+});
+
+test('百人工作台按状态分组，空候选不触发调用，受限授权与单人判定一致',async()=>{
+  const scope=prefix+'-list-';
+  try {
+    await db.member.createMany({data:Array.from({length:110},(_,n)=>({
+      id:scope+n,name:'虚构批量'+n,phone:String(13800000000+n),registrationDate:past(n%2===0?2:40)
+    }))});
+    await db.service.update({where:{id:serviceId},data:{outreachApprovedName:null}});
+    ok(await consent());
+    const before=await board('MANAGER');
+    assert.equal(before.items.filter(r=>r.memberId.startsWith(scope) && r.state==='ACTION').length,55);
+    assert.ok(!before.items.some(r=>r.state==='READY'));
+    assert.equal(before.items.find(r=>r.memberId===memberId).needsLimited,true);
+    assert.equal(calls.length,0);
+    const ctx=ok(await read());
+    ok(await consent('ALLOW_LIMITED',1,'ADMIN',memberId,{visitCheck:ctx.snapshot,
+      noticeVersion:'wechat-limited-v1',consentedAt:new Date().toISOString()}));
+    assert.equal((await boardRow()).state,'READY');
+    assert.equal(ok(await read()).eligible,true);
+    assert.equal((await find()).length,0);
+  } finally {
+    await db.member.deleteMany({where:{id:{startsWith:scope}}});
+  }
 });

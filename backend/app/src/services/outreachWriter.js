@@ -5,6 +5,20 @@ export const fallback = {
   brief: '想再做上次的{{SERVICE}}的话，工作日还是周末更方便？',
 };
 
+// For profiles without a verified visit, only assemble reviewed phrases. Never render provider prose.
+const openings=['想跟你打个招呼。','很高兴和你联系。','向你问声好。'];
+const questions=['想了解门店时间或位置吗？','需要我发一份门店营业时间给你吗？','有什么想了解的，随时给我留言就好。'];
+const firstSystem='为门店微信首次关怀选择一句问候和一句询问。没有到店依据，不提经历和项目。仅输出 JSON，字段 opening 和 question 均为从 0 开始的整数下标。问候：'+JSON.stringify(openings)+'。询问：'+JSON.stringify(questions);
+const firstTasks={natural:'选择自然、轻松的组合。',brief:'选择简短的组合。'};
+export const firstFallback={natural:openings[0]+questions[2],brief:openings[1]+questions[0]};
+export const safeFirstBody=body=>openings.some(a=>questions.some(b=>a+b===body));
+function firstBody(value) {
+  if (!value || Object.keys(value).length!==2) return null;
+  const {opening,question}=value;
+  if (![opening,question].every(Number.isInteger) || !openings[opening] || !questions[question]) return null;
+  return openings[opening]+questions[question];
+}
+
 const system = [
   '你为生活美容门店写一条自然、克制的微信回访正文，20到55个汉字，最多两句，一个问题。',
   '原样使用一次 {{SERVICE}} 代表完整项目名，如“上次做的{{SERVICE}}”。不自己填写名称，不重复“护理”。',
@@ -66,7 +80,8 @@ export function createWriter({provider,workspace,model,key}, transport) {
   const rate=priceFor(provider,model);
   const endpoint=endpoints(provider,workspace)?.chat;
   if (!rate || !endpoint || !key || !transport) return null;
-  return async tone => {
+  return async (tone,scene) => {
+    const firstCare=scene==='FIRST_CARE';
     const fail = (errorCode, state = 'UNKNOWN') => ({ errorCode, state });
     if (!Object.hasOwn(tasks, tone)) return fail('INVALID_TONE','FAILED');
     try {
@@ -76,7 +91,7 @@ export function createWriter({provider,workspace,model,key}, transport) {
         body: JSON.stringify({ model, max_tokens: 256,
           ...(provider==='bailian'?{enable_thinking:false}:{thinking:{type:'disabled'}}),
           response_format: { type: 'json_object' },
-          messages: [{ role: 'system', content: system }, { role: 'user', content: tasks[tone] }] })
+          messages: [{ role: 'system', content: firstCare ? firstSystem : system }, { role: 'user', content: (firstCare ? firstTasks : tasks)[tone] }] })
       });
       if (response.status === 403) return fail('REVIEW','FAILED');
       if ([401,429].includes(response.status)) return { ...fail('UNAVAILABLE','FAILED'), costMicros: 0 };
@@ -91,8 +106,9 @@ export function createWriter({provider,workspace,model,key}, transport) {
         ? { inputTokens: input, outputTokens: output, costMicros: estimate(rate,input,output) } : {};
       let parsed;
       try { parsed = JSON.parse(choice?.message?.content); } catch { /* discard malformed result */ }
-      if (!validateBody(parsed)) return { ...usage, ...fail('INVALID_BODY','FAILED') };
-      return { ...usage, state: 'SUCCEEDED', template: parsed.body };
+      const template=firstCare ? firstBody(parsed) : validateBody(parsed) && parsed.body;
+      if (!template) return { ...usage, ...fail('INVALID_BODY','FAILED') };
+      return { ...usage, state: 'SUCCEEDED', template };
     } catch {
       return fail('NETWORK');
     }

@@ -56,3 +56,29 @@ export async function verifiedClipboard(text, verify, clipboard, Item) {
     return true;
   } catch { return false; }
 }
+
+export function composeFirstCare(template,brand) {
+  if (!template || /[{}]|护理|上次|项目|余次|来过|到店|美容师|次卡/.test(template)) return '';
+  return '你好，这里是'+brand+'。'+template+'\n直接回复这条微信就能联系我。不想再收提醒，跟我说一声就好。';
+}
+
+export function outreachAction(row,admin) {
+  if (!row) return 'AI 回访';
+  if (row.state==='PENDING') return '核实发送结果';
+  if (row.state==='ACTION') return admin ? (row.needsLimited ? '核实单独同意' : '核实授权') : '交老板核实';
+  if (row.state!=='READY') return '查看原因';
+  if (row.needsChoice) return '核对项目';
+  return row.scene==='FIRST_CARE' ? '生成关怀文案' : '生成回访文案';
+}
+
+export function outreachSelection(row) {
+  return {...row,autoGenerate:row.state==='READY' && !row.needsChoice};
+}
+
+export function workbenchRows(items,tab,search) {
+  const order=['READY','ACTION','PENDING','BLOCKED'];
+  const term=search.trim().toLowerCase();
+  return items.filter(row=>(tab==='ALL' || row.state===tab) &&
+    (!term || row.name.toLowerCase().includes(term) || row.phoneLast4?.includes(term)))
+    .sort((a,b)=>order.indexOf(a.state)-order.indexOf(b.state) || (b.daysAbsent ?? -1)-(a.daysAbsent ?? -1));
+}

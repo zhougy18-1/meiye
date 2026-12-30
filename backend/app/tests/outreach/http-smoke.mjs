@@ -75,7 +75,7 @@ try {
     for(const [method,route,body,allowed,ownerOnly] of [
       ['GET','/settings',undefined,200,true],['PUT','/settings',{},400,true],
       ['POST','/settings/test',{revision:(await db.outreachPolicy.findUniqueOrThrow({where:{id:1}})).revision},409,true],
-      ['GET',path,undefined,200],['GET','/pending',undefined,200],['GET','/usage',undefined,200,true],
+      ['GET','/workbench',undefined,200],['GET',path,undefined,200],['GET','/pending',undefined,200],['GET','/usage',undefined,200,true],
       ['PATCH',path,{action:'REPLY',revision:0},409],['PATCH','/policy',policy,409,true],
       ['POST','/copy',params,409],['POST','/copy/absent/check',check,404],
       ['POST','/copy/absent/event',{action:'COPIED'},404]]){
@@ -103,6 +103,25 @@ try {
     consentedAt:new Date().toISOString(),consentCheck:(await ai(owner,'GET',path)).consentCheck};
   await ai(manager,'PATCH',path,grant,403);
   await ai(owner,'PATCH',path,grant);
+  // Verify the same workbench and grant payload through real authenticated HTTP.
+  const firstId=prefix+'first', firstPath='/outreach/'+firstId;
+  await db.member.create({data:{id:firstId,name:'虚构关怀',phone:'13900000089',
+    registrationDate:new Date(Date.now()-38*86400000)}});
+  const initial=await ai(owner,'GET',firstPath);
+  assert.equal(initial.state,'ACTION');
+  const firstGrant={...grant,action:'ALLOW_FIRST',noticeVersion:'wechat-first-v1',evidenceRef:prefix+'-first',
+    consentCheck:initial.consentCheck,visitCheck:initial.snapshot};
+  await ai(manager,'PATCH',firstPath,firstGrant,403);
+  await ai(owner,'PATCH',firstPath,firstGrant);
+  const workbench=await ai(manager,'GET','/workbench');
+  assert.equal(workbench.items.find(r=>r.memberId===firstId).state,'READY');
+  const firstCopy=await ai(manager,'POST','/copy',{memberId:firstId,tone:'brief',requestKey:randomUUID(),
+    snapshot:(await ai(manager,'GET',firstPath)).snapshot});
+  assert.equal(firstCopy.scene,'FIRST_CARE');
+  assert.equal(firstCopy.source,'local');
+  assert.doesNotMatch(firstCopy.body,/上次|项目|护理|到店|次数|美容师/);
+  await ai(manager,'POST','/copy/'+firstCopy.id+'/check',{uses:false,staff:false});
+  await ai(manager,'POST','/copy/'+firstCopy.id+'/event',{action:'DISMISS',reason:'CHECKED_UNSENT'});
   const draft=async (role,status)=>ai(role,'POST','/copy',{...params,requestKey:randomUUID(),
     snapshot:(await ai(role,'GET',path)).snapshot},status);
   const held=await draft(owner);
@@ -130,7 +149,7 @@ try {
     await endpoint(role,'POST','/auth/logout',{},200,cookie);
     await endpoint(null,'POST','/auth/refresh',{},401,cookie);
   }
-  console.log('HTTP login, HttpOnly refresh, 5 identities x 11 endpoints, local copy, off/stop/receipt, logout OK');
+  console.log('HTTP login, HttpOnly refresh, 5 identities x 12 endpoints, FIRST_CARE + FOLLOWUP local copy, off/stop/receipt, logout OK');
   execFileSync(process.execPath,['--import','tsx','--test','--test-concurrency=1',
     'tests/foundation/checkout-http.test.js','tests/foundation/phone-login-http.test.js'],{env,stdio:'inherit'});
   // The first public config read creates a captcha-enabled row. Verify this

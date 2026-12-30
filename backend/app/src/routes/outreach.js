@@ -1,5 +1,5 @@
 import { queue, setPolicy, readPolicy } from '../services/outreachPolicy.js';
-import { outreachContext } from '../services/outreachContext.js';
+import { outreachContext, outreachWorkbench } from '../services/outreachContext.js';
 import { aiRuntime, SettingsError } from '../services/aiSettings.js';
 import { MODEL } from '../services/outreachWriter.js';
 import { copyAction, generateCopy, updatePreference, usageSummary } from '../services/outreach.js';
@@ -9,9 +9,9 @@ const object = (properties, required = Object.keys(properties)) =>
   ({ type: 'object', properties, required, additionalProperties: false });
 const callParams = object({ id });
 const preferences = object({
-  action: { enum: ['ALLOW','ALLOW_LIMITED','STOP_LIMITED','STOP','PAUSE','REPLY'] }, revision: { type: 'integer', minimum: 0 },
+  action: { enum: ['ALLOW','ALLOW_FIRST','ALLOW_LIMITED','STOP_LIMITED','STOP','PAUSE','REPLY'] }, revision: { type: 'integer', minimum: 0 },
   source: { enum: ['IN_STORE','WECHAT','DIRECT','STAFF_RELAY'] },
-  noticeVersion: {enum:['wechat-v2','wechat-limited-v1']},
+  noticeVersion: {enum:['wechat-v2','wechat-first-v1','wechat-limited-v1']},
   visitCheck:{type:'string',pattern:'^[a-f0-9]{64}$'},
   consentCheck:{type:'string',pattern:'^[a-f0-9]{64}$'},
   consentedAt:{type:'string',format:'date-time'},
@@ -71,6 +71,7 @@ export default async function outreachRoutes(app, options) {
     settings.post('/settings/test',{bodyLimit:256,config:{rateLimit:{max:5,timeWindow:'1 minute'}}},
       req=>runtime.test(db,req.body));
   });
+  app.get('/workbench', request => db.$transaction(tx=>outreachWorkbench(tx,request.user,new Date())));
   app.get('/outreach/:memberId', { schema: { params: object({ memberId: id }) } },
     request => outreachContext(db, request.params.memberId, request.user, new Date()));
   app.patch('/outreach/:memberId', { schema: { params: object({ memberId: id }), body: preferences } },

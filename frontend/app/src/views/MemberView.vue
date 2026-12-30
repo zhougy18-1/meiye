@@ -112,8 +112,9 @@
         <el-table-column prop="notes" label="备注" min-width="150" show-overflow-tooltip />
         
         <!-- 10. 操作 -->
-        <el-table-column label="操作" width="100" fixed="right">
+        <el-table-column label="操作" :width="isOwner ? 148 : 90" fixed="right">
           <template #default="{ row }">
+            <el-button v-if="row.status !== 'DELETED'" link type="primary" @click="outreachRow={memberId:row.id,name:row.name}">AI 回访</el-button>
             <el-button v-if="isOwner" type="primary" link size="default" :icon="Edit" @click="handleEdit(row)">
               编辑
             </el-button>
@@ -141,6 +142,7 @@
     </div>
 
     <!-- 新增/编辑会员表单组件 -->
+    <OutreachDrawer v-if="outreachRow" :row="outreachRow" :key="outreachRow.memberId" @close="outreachRow=null" />
     <MemberForm ref="memberFormRef" @success="handleFormSuccess" />
     <MemberDetailDrawer ref="detailDrawerRef" @success="handleFormSuccess" />
   </div>
@@ -151,6 +153,7 @@ import { ref, reactive, onMounted, computed } from 'vue';
 import { useUserStore } from '@/stores/user.js';
 import { getMembers } from '@/api/member.js';
 import { Plus, Edit, Search, CreditCard } from '@element-plus/icons-vue'; 
+import OutreachDrawer from '@/components/OutreachDrawer.vue';
 import MemberForm from '@/components/MemberForm.vue';
 import MemberDetailDrawer from '@/components/member/MemberDetailDrawer.vue';
 // 优化点5: 引入通用格式化函数
@@ -164,6 +167,7 @@ import { debounce } from '@/utils/performance.js';
 
 // --- 响应式状态 ---
 const members = ref([]);
+const outreachRow=ref(null);
 const isOwner = computed(() => useUserStore().userRole === 'ADMIN');
 const loading = ref(false);
 const total = ref(0);

@@ -139,3 +139,17 @@ test('大陆手机号标准化，格式变体共用拒收与频控，无效号�
   for(const phone of [null,'00000000000','13900000001转2','+86139000000011','+861390000000x'])assert.equal(canonicalPhone(phone),null);
   assert.notEqual(contactKey({id:'a'}),contactKey({id:'b'}));
 });
+
+test('首次关怀只允许固定短语的有效下标，无自由文字、项目、客户信息',async()=>{
+  const config={provider:'deepseek',model:'deepseek-flash',workspace:'',key:'dummy'};
+  for (const content of [{opening:0,question:1},{opening:1,question:1,body:'上次护理'},{body:fallback.brief},
+    {opening:'0',question:1},{opening:5,question:1},null]) {
+    const fn=createWriter(config,async(_,options)=>{
+      assert.doesNotMatch(options.body,/SERVICE|上次护理|dummy/);
+      return Response.json({choices:[{message:{content:JSON.stringify(content)}}]});
+    });
+    const result=await fn('natural','FIRST_CARE');
+    if(content?.opening===0) assert.match(result.template,/营业时间/);
+    else assert.equal(result.errorCode,'INVALID_BODY');
+  }
+});

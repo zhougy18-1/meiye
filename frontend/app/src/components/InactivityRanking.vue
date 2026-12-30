@@ -17,7 +17,7 @@
       <el-button native-type="submit" type="primary">查询</el-button>
       <el-button :loading="loading" @click="load">刷新排行</el-button>
     </el-form>
-    <OutreachQueue ref="outreachQueue" @tiers="tiers = $event" @open="outreachRow = $event" />
+    <OutreachQueue ref="outreachQueue" @changed="load" @open="outreachRow = $event" />
     <details class="ranking-hint">
       <summary>排行说明</summary>
       <p>纳入所有未注销会员，有无余次均展示。按最近有效消费或扣次计算，从未消费或扣次按建档日期计算。</p>
@@ -27,16 +27,17 @@
       <el-empty v-if="!loading && !result.items.length && !error" description="暂无符合条件的会员" :image-size="60" />
       <article v-for="row in result.items" :key="row.memberId" :class="['ranking-row', tierFor(row)?.value]">
         <div class="ranking-person"><strong>{{ row.name }}</strong><span class="ranking-muted">{{ row.phoneLast4 ? `尾号 ${row.phoneLast4}` : '未填写电话' }}</span><el-tag :type="row.hasRemaining ? 'success' : 'info'" size="small">{{ row.hasRemaining ? '有余次' : '无余次' }}</el-tag></div>
-        <div class="ranking-duration"><strong>{{ row.daysAbsent == null ? '日期未记录' : `${row.daysAbsent}天没来` }}</strong><el-tag v-if="tierFor(row)" :type="tierFor(row).type" :class="tierFor(row).value" size="small">{{ tierFor(row).label }}</el-tag></div>
+        <div class="ranking-duration"><strong>{{ row.daysAbsent == null ? '日期未记录' : row.neverVisited ? `建档至今 ${row.daysAbsent} 天` : `${row.daysAbsent} 天未到店` }}</strong><el-tag v-if="tierFor(row)" :type="tierFor(row).type" :class="tierFor(row).value" size="small">{{ tierFor(row).label }}</el-tag></div>
         <div class="ranking-history">
-          <span v-if="row.neverVisited">从未消费/扣次 · 按建档日期计算：{{ date(row.referenceAt) }}</span>
+          <span v-if="row.neverVisited">无有效到店记录 · 建档于 {{ date(row.referenceAt) }}</span>
           <template v-else><span>上次到店：{{ date(row.lastVisitAt) }}</span><span>项目：{{ row.lastServiceName || '未记录' }} · 美容师：{{ row.lastStaffName || '未记录' }}</span></template>
         </div>
         <div class="ranking-balance"><span>有效剩余 {{ row.remainingUses }} 次 / {{ row.cardCount }} 张卡</span><el-tag v-if="row.pausedCardCount" type="warning" size="small">暂停 {{ row.pausedUses }} 次 / {{ row.pausedCardCount }} 张卡</el-tag></div>
         <div class="ranking-actions">
           <el-button link type="primary" @click="openDetail(row)">查看详情</el-button>
-          <el-button size="small" :type="tiers.includes(row.tier) ? 'primary' : 'default'" round @click="outreachRow = row">
-            {{ tiers.includes(row.tier) ? 'AI 回访' : '联系偏好' }}
+          <el-button size="small" :type="statuses.get(row.memberId)?.state==='READY' ? 'primary' : 'default'" round
+            @click="openOutreach(row)">
+            {{ outreachAction(statuses.get(row.memberId),admin) }}
           </el-button>
         </div>
       </article>
@@ -58,11 +59,20 @@ import OutreachDrawer from './OutreachDrawer.vue';
 import { onMounted, reactive, ref } from 'vue';
 import { getInactivityRanking, getInactivityDetail } from '@/api/package.js';
 import { inactivityTiers, inactivityTier } from '@/utils/packageUpgrade.js';
-const tiers = ref([]);
+import { getWorkbench } from '@/api/outreach';
+import { useUserStore } from '@/stores/user';
+import { outreachAction, outreachSelection } from '@/utils/outreach';
+const admin=useUserStore().userRole==='ADMIN';
+const statuses=ref(new Map());
+function openOutreach(row) {
+  const entry=statuses.value.get(row.memberId);
+  outreachRow.value=entry ? outreachSelection(entry) : row;
+}
 const outreachRow = ref(null), outreachQueue = ref(null);
 function closeOutreach() {
   outreachRow.value=null;
   outreachQueue.value?.refresh();
+  load();
 }
 const filters = reactive({ search: '', balance: 'all', tier: 'all', page: 1, pageSize: 20 });
 const result = reactive({ items: [], total: 0, counts: {} });
@@ -73,7 +83,15 @@ const tierFor = row => inactivityTier(row.daysAbsent);
 const date = value => value ? new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium' }).format(new Date(value)) : '未记录';
 async function load() {
   const current = ++generation; loading.value = true; error.value = '';
-  try { const response = await getInactivityRanking({ ...filters, search: filters.search.trim() }); if (current === generation) Object.assign(result, response); }
+  try {
+    const [response,board]=await Promise.all([
+      getInactivityRanking({ ...filters, search: filters.search.trim() }),getWorkbench().catch(()=>null)
+    ]);
+    if (current===generation) {
+      Object.assign(result,response);
+      statuses.value=new Map((board?.items || []).map(item=>[item.memberId,item]));
+    }
+  }
   catch (err) { if (current === generation) { error.value = err.response?.data?.message || '排行加载失败，请重试'; result.items = []; result.total = 0; result.counts = {}; } }
   finally { if (current === generation) loading.value = false; }
 }
