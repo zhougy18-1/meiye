@@ -73,6 +73,8 @@ try {
   const policy={enabled:true,modelEnabled:false,revision:99999};
   for(const role of [...roles,'ANON']){
     for(const [method,route,body,allowed,ownerOnly] of [
+      ['GET','/settings',undefined,200,true],['PUT','/settings',{},400,true],
+      ['POST','/settings/test',{revision:(await db.outreachPolicy.findUniqueOrThrow({where:{id:1}})).revision},409,true],
       ['GET',path,undefined,200],['GET','/pending',undefined,200],['GET','/usage',undefined,200,true],
       ['PATCH',path,{action:'REPLY',revision:0},409],['PATCH','/policy',policy,409,true],
       ['POST','/copy',params,409],['POST','/copy/absent/check',check,404],
@@ -81,6 +83,16 @@ try {
       await ai(role,method,route,body,status);
     }
   }
+  const current=await ai(owner,'GET','/settings');
+  assert.ok(!current.keySaved && !current.masterReady && !current.canTest && !current.serverEnabled);
+  const fields=['provider','workspace','model','revision','tierMask','dailySendLimit','replyHours','intervalDays','dailyCents','monthlyCents','imageRatio'];
+  const update={...Object.fromEntries(fields.map(k=>[k,current[k]])),keyAction:'keep'};
+  const sentinel='sk-'+token();
+  const denied=await ai(owner,'PUT','/settings',{...update,keyAction:'replace',workspace:'llm-test',apiKey:sentinel},409);
+  assert.ok(!JSON.stringify(denied).includes(sentinel));
+  const saved=await ai(owner,'PUT','/settings',{...update,dailyCents:50});
+  assert.ok(saved.dailyCents===50 && !saved.enabled && !saved.modelEnabled);
+  assert.ok(!JSON.stringify(await db.actionLog.findMany({where:{path:'/api/ai/settings'}})).includes(sentinel));
   const usage=await ai(owner,'GET','/usage');
   assert.equal(usage.configured,false);
   assert.equal(usage.policy.enabled,false);
@@ -118,9 +130,15 @@ try {
     await endpoint(role,'POST','/auth/logout',{},200,cookie);
     await endpoint(null,'POST','/auth/refresh',{},401,cookie);
   }
-  console.log('HTTP login, HttpOnly refresh, 5 identities x 8 endpoints, local copy, off/stop/receipt, logout OK');
+  console.log('HTTP login, HttpOnly refresh, 5 identities x 11 endpoints, local copy, off/stop/receipt, logout OK');
   execFileSync(process.execPath,['--import','tsx','--test','--test-concurrency=1',
     'tests/foundation/checkout-http.test.js','tests/foundation/phone-login-http.test.js'],{env,stdio:'inherit'});
+  // The first public config read creates a captcha-enabled row. Verify this
+  // after the existing login fixtures, which require a pristine test database.
+  const publicConfig=await (await endpoint(null,'GET','/configs')).text();
+  assert.doesNotMatch(publicConfig,/sealedKey|apiKey|keyMask|masterReady|dailyCents|qwen3/);
+  assert.equal(JSON.parse(publicConfig).enableLoginCaptcha,true);
+  console.log('Public config excludes AI settings and initializes captcha OK');
 } finally {
   if(server && server.exitCode===null){const exited=once(server,'exit');server.kill('SIGTERM');await exited;}
   await db.$disconnect();

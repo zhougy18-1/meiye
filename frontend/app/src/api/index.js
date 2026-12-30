@@ -60,6 +60,11 @@ const processQueue = (error, token = null) => {
 service.interceptors.response.use(
   (response) => response.data,
   (error) => {
+    // Never queue, automatically replay, or propagate a credential-bearing request.
+    if (error.config?.url === '/ai/settings' && error.config.method === 'put') {
+      delete error.config.data;
+      return Promise.reject(Object.assign(new Error('AI 设置未保存'), { response: { status: error.response?.status } }));
+    }
     if (error.response?.status === 429) return rateLimits.handle(error, config => service(config));
     const originalRequest = error.config || {};
     

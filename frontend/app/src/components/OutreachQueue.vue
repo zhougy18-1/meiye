@@ -2,6 +2,7 @@
   <div class="queue" v-loading="busy">
     <div class="row">
       <strong>微信回访</strong>
+      <router-link v-if="admin" to="/settings?tab=ai">AI 助手设置</router-link>
       <span v-if="queue">今日已登记 {{ queue.sent }}/{{ queue.limit }} · 待回标 {{ queue.pending }} · 可用 {{ queue.remaining }}</span>
       <el-button link type="primary" @click="refresh">刷新待回标</el-button>
     </div>
@@ -42,7 +43,7 @@ import {ref,onMounted} from 'vue';
 import {ElMessageBox} from 'element-plus';
 import {useUserStore} from '@/stores/user';
 import {getPending,getAiUsage,markCopy,setPolicy} from '@/api/outreach';
-defineEmits(['open']);
+const emit=defineEmits(['open','tiers']);
 const admin=useUserStore().userRole==='ADMIN';
 const queue=ref(null),usage=ref(null),busy=ref(false),error=ref('');
 const date=value=>new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'short'}).format(new Date(value));
@@ -52,8 +53,10 @@ async function refresh(write) {
   try {
     if(typeof write==='function')await write();
     queue.value=await getPending();
+    emit('tiers',queue.value.tiers || []);
     if(admin)usage.value=await getAiUsage();
   } catch(err) {
+    emit('tiers',[]);
     queue.value=usage.value=null;
     error.value=err.response?.data?.message || '回访状态未核实，请刷新。拒收请先线下登记并停止联系。';
   } finally { busy.value=false; }

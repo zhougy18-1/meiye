@@ -26,20 +26,55 @@ export function validateBody(value) {
     !/疗|医|痘|敏感|效果|诊|药|皮肤|皱纹|修复|肤质|美白|补水|清洁|保湿|焕肤|去角质|祛|按摩|面部|眼部|肩颈|小气泡|脱毛|水光|美甲|美睫|推荐|新项目|体验价|折|优惠|活动|赠|仅剩|免费|余额|剩余|办卡|次数|次卡|名额|保证|见效|已经|预留|亲爱|宝子|电话|加我|预约成功|元|充值|\{\{SERVICE\}\}护理/u.test(body);
 }
 
-// The only outbound payload is built from these two fixed prompts.
-// Never spread request objects, member records, account data or error responses.
-export function createWriter(env = process.env, transport = globalThis.fetch) {
-  const space = env.M77_AI_WORKSPACE;
-  if (env.M77_AI_ENABLED !== 'true' || !env.M77_AI_KEY || !/^llm-[a-z0-9-]{1,60}$/.test(space || '')) return null;
-  const endpoint = `https://${space}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions`;
+// Prices in tenths of a yuan per million tokens, short context, cache miss.
+// The only outbound text is built from the fixed prompts above.
+export const catalog = [
+  { provider:'bailian', model:MODEL, input:2, output:8 },
+  { provider:'bailian', model:'qwen3.8-flash', input:8, output:27 },
+  { provider:'deepseek', model:'deepseek-flash', input:20, output:80 },
+  { provider:'deepseek', model:'deepseek-v4-pro', input:90, output:270 },
+];
+export const priceFor = (provider,model) => catalog.find(m=>m.provider===provider && m.model===model);
+const estimate = (rate,input,output) => Math.ceil((input*rate.input+output*rate.output)/10);
+export const reservation = rate => Math.max(1000,estimate(rate,2048,256));
+
+export function endpoints(provider, space) {
+  if (provider==='deepseek' && space==='') return {
+    list:'https://api.deepseek.com/models', chat:'https://api.deepseek.com/chat/completions'
+  };
+  if (provider!=='bailian' || typeof space!=='string' || !/^llm-[a-z0-9-]{1,59}$/.test(space)) return null;
+  const host='https://'+space+'.cn-beijing.maas.aliyuncs.com';
+  return {list:host+'/api/v1/models?page_no=1&page_size=20', chat:host+'/compatible-mode/v1/chat/completions'};
+}
+
+export async function testConnection({provider,workspace,model,key},transport) {
+  try {
+    const response=await transport(endpoints(provider,workspace).list+(provider==='bailian'?'&model='+encodeURIComponent(model):''),{
+      method:'GET', redirect:'error',signal:AbortSignal.timeout(8000),headers:{Authorization:'Bearer '+key}
+    });
+    if (!response.ok) return {ok:false,reason:[401,403].includes(response.status)?'AUTH':'NETWORK'};
+    const body=await response.json();
+    const models=provider==='deepseek' ? body.data : body.success && body.output?.models;
+    const field=provider==='deepseek'?'id':'model';
+    if (Array.isArray(models) && models.every(v=>typeof v?.[field]==='string'))
+      return {ok:true,listed:models.some(v=>v[field]===model)};
+  } catch { /* Never propagate provider text or headers. */ }
+  return {ok:false,reason:'NETWORK'};
+}
+
+export function createWriter({provider,workspace,model,key}, transport) {
+  const rate=priceFor(provider,model);
+  const endpoint=endpoints(provider,workspace)?.chat;
+  if (!rate || !endpoint || !key || !transport) return null;
   return async tone => {
     const fail = (errorCode, state = 'UNKNOWN') => ({ errorCode, state });
     if (!Object.hasOwn(tasks, tone)) return fail('INVALID_TONE','FAILED');
     try {
       const response = await transport(endpoint, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
-        headers: { Authorization: `Bearer ${env.M77_AI_KEY}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: MODEL, enable_thinking: false, max_tokens: 256,
+        headers: { Authorization: 'Bearer '+key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, max_tokens: 256,
+          ...(provider==='bailian'?{enable_thinking:false}:{thinking:{type:'disabled'}}),
           response_format: { type: 'json_object' },
           messages: [{ role: 'system', content: system }, { role: 'user', content: tasks[tone] }] })
       });
@@ -53,7 +88,7 @@ export function createWriter(env = process.env, transport = globalThis.fetch) {
         return fail('REVIEW','FAILED');
       const { prompt_tokens: input, completion_tokens: output } = result.usage || {};
       const usage = [input,output].every(v => Number.isSafeInteger(v) && v >= 0 && v <= 1000000)
-        ? { inputTokens: input, outputTokens: output, costMicros: Math.ceil((input+4*output)/5) } : {};
+        ? { inputTokens: input, outputTokens: output, costMicros: estimate(rate,input,output) } : {};
       let parsed;
       try { parsed = JSON.parse(choice?.message?.content); } catch { /* discard malformed result */ }
       if (!validateBody(parsed)) return { ...usage, ...fail('INVALID_BODY','FAILED') };

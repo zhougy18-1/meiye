@@ -1,6 +1,7 @@
 import { queue, setPolicy, readPolicy } from '../services/outreachPolicy.js';
 import { outreachContext } from '../services/outreachContext.js';
-import { createWriter } from '../services/outreachWriter.js';
+import { aiRuntime, SettingsError } from '../services/aiSettings.js';
+import { MODEL } from '../services/outreachWriter.js';
 import { copyAction, generateCopy, updatePreference, usageSummary } from '../services/outreach.js';
 
 const id = { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,191}$' };
@@ -27,7 +28,9 @@ const event = object({ action: { enum: ['COPIED','DISMISS','SENT_MANUALLY','RECO
 
 export default async function outreachRoutes(app, options) {
   const db = options.db || (await import('../db/prisma.js')).default;
-  const writer = options.writer === undefined ? createWriter() : options.writer;
+  const runtime=aiRuntime(options.runtime);
+  const getPlan=options.writer===undefined ? runtime.plan :
+    async ()=>options.writer && {writer:options.writer,model:MODEL,reserve:1000};
   app.addHook('onRequest', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     if (!request.user && await app.authenticate(request, reply) !== true) return;
@@ -50,22 +53,41 @@ export default async function outreachRoutes(app, options) {
     request.log.error({ code: error.code || 'OUTREACH_FAILURE' }, '回访操作未完成');
     return reply.code(503).send({ message: '回访操作未完成，请核对状态。拒收请先线下登记并停止联系' });
   });
+  app.register(async settings=>{
+    settings.addHook('onRequest',async (req,reply)=>{
+      if(req.user.role!=='ADMIN') return reply.code(403).send({message:'仅老板可管理 AI 设置'});
+    });
+    // Never echo parser diagnostics, invalid input or upstream response bodies.
+    settings.setErrorHandler((error,req,reply)=>{
+      if (error instanceof SettingsError) return reply.code(error.statusCode).send({message:error.message});
+      if (error.statusCode>=400 && error.statusCode<500)
+        return reply.code(error.statusCode).send({message:'请求无效或操作过于频繁'});
+      return reply.code(503).send({message:'AI 设置操作未完成，请刷新核对'});
+    });
+    settings.get('/settings',()=>db.$transaction(async tx=>({
+      ...await runtime.read(tx),usage:await usageSummary(tx)
+    })));
+    settings.put('/settings',{bodyLimit:4096},req=>runtime.save(db,req));
+    settings.post('/settings/test',{bodyLimit:256,config:{rateLimit:{max:5,timeWindow:'1 minute'}}},
+      req=>runtime.test(db,req.body));
+  });
   app.get('/outreach/:memberId', { schema: { params: object({ memberId: id }) } },
     request => outreachContext(db, request.params.memberId, request.user, new Date()));
   app.patch('/outreach/:memberId', { schema: { params: object({ memberId: id }), body: preferences } },
     request => updatePreference(db, request));
-  app.post('/copy', { schema: { body: draft } }, request => generateCopy(db, request, writer));
+  app.post('/copy', { schema: { body: draft } }, request => generateCopy(db, request, getPlan));
   app.post('/copy/:id/check', { schema: { params: callParams, body: check } },
     request => copyAction(db, request, 'CHECK'));
   app.post('/copy/:id/event', { schema: { params: callParams, body: event } },
     request => copyAction(db, request, request.body.action));
   app.get('/pending', request => queue(db,request.user));
   app.patch('/policy', {schema:{body:object({enabled:{type:'boolean'},modelEnabled:{type:'boolean'},
-    revision:{type:'integer',minimum:0}})}}, request=>setPolicy(db,request,!!writer));
+    revision:{type:'integer',minimum:0}})}}, request=>setPolicy(db,request,getPlan));
   app.get('/usage', async (request, reply) => {
     if (request.user.role !== 'ADMIN') return reply.code(403).send({ message: '仅老板可查看用量' });
     const policy=await readPolicy(db);
-    return { ...await usageSummary(db), enabled: !!writer && policy.enabled && policy.modelEnabled,
-      configured:!!writer,policy };
+    const configured=!!(await getPlan(db));
+    return { ...await usageSummary(db), enabled: configured && policy.enabled && policy.modelEnabled,
+      configured,policy };
   });
 }

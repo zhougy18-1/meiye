@@ -3,10 +3,8 @@ import { shopTodayRange, shopMonthWindow } from '../utils/shopTime.js';
 import { memberAudit } from './memberAudit.js';
 import { DAY, digest, outreachContext } from './outreachContext.js';
 import { consentHistory, contactHistory, canonicalPhone, lockMember, subjectKey, evidenceKey, NOTICE, SCOPE, LIMITED_NOTICE, LIMITED_SCOPE } from './outreachPolicy.js';
-import { fallback, MODEL } from './outreachWriter.js';
+import { fallback } from './outreachWriter.js';
 
-const RESERVE = 1000; // micro-yuan per short, bounded request
-const LIMIT = 5000000;
 const stale = () => httpError(409, '回访信息已变化，请刷新后重新核对');
 const auditState = pref => pref && ({ consent: pref.consent, revision: pref.revision,
   pausedUntil: pref.pausedUntil?.toISOString() || null });
@@ -86,19 +84,25 @@ export async function updatePreference(db, req) {
 export async function usageSummary(db) {
   const { start, end } = shopMonthWindow(1);
   const { start: today } = shopTodayRange();
-  const rows = await db.aiCall.findMany({ where: { createdAt: { gte: start, lte: end }, model: { not: null } },
-    select: { costMicros: true, reservedMicros: true, createdAt: true, errorCode: true } });
-  const used = rows.reduce((n,r) => n + (r.costMicros ?? r.reservedMicros), 0);
-  return { used, limit: LIMIT, today: rows.filter(r => r.createdAt >= today).length, dayLimit: 10,
-    reserved: rows.reduce((n,r) => n + (r.costMicros == null ? r.reservedMicros : 0), 0),
-    failures: rows.filter(r => r.errorCode).length, warning: used >= LIMIT*0.8 };
+  const {dailyCents,monthlyCents}=await db.aiSettings.findUniqueOrThrow({where:{id:1},
+    select:{dailyCents:true,monthlyCents:true}});
+  const rows = await db.aiCall.findMany({ where: { createdAt: { gte: start, lte: end } },
+    select: { model:true, usedFallback:true, costMicros: true, reservedMicros: true, createdAt: true, errorCode: true } });
+  const paid=rows.filter(r=>r.model);
+  const daily=paid.filter(r=>r.createdAt>=today);
+  const cost=list=>list.reduce((n,r) => n + (r.costMicros ?? r.reservedMicros), 0);
+  const used=cost(paid), dailyUsed=cost(daily), dailyLimit=dailyCents*10000, limit=monthlyCents*10000;
+  return { used, limit, dailyUsed,dailyLimit,month:paid.length,today:daily.length,dayLimit:10,
+    local:rows.filter(r=>r.usedFallback).length,
+    reserved:cost(paid.filter(r=>r.costMicros==null)),failures:paid.filter(r=>r.errorCode).length,
+    warning:(limit>0 && used>=limit*0.8) || (dailyLimit>0 && dailyUsed>=dailyLimit*0.8) };
 }
 
 function eligible(context, snapshot) {
   if (context.reason) throw httpError(409, context.reason);
   if (context.snapshot !== snapshot) throw stale();
 }
-export async function generateCopy(db, req, writer) {
+export async function generateCopy(db, req, getPlan) {
   const { memberId, requestKey, tone, snapshot, serviceId } = req.body;
   const paramsDigest = digest([req.user.id, memberId, tone, snapshot, serviceId || null]);
   // A serializable range read protects the per-store allowance. No network I/O inside the transaction.
@@ -113,20 +117,22 @@ export async function generateCopy(db, req, writer) {
         throw httpError(409, '请求编号已使用，请核对操作');
       return { previous: true, row: previous };
     }
-    const budget = writer && ctx.modelEnabled ? await usageSummary(tx) : null;
-    const paid = budget && budget.today < budget.dayLimit && budget.used + RESERVE <= LIMIT;
+    const settings=ctx.modelEnabled ? await getPlan(tx) : null;
+    const budget=settings ? await usageSummary(tx) : null;
+    const paid=budget && budget.today<budget.dayLimit && budget.used+settings.reserve<=budget.limit &&
+      budget.dailyUsed+settings.reserve<=budget.dailyLimit;
     const row = await tx.aiCall.create({ data: { requestKey, memberId, actorId: req.user.id,
-      contactKey:ctx.contactKey, kind: 'COPY', scene: 'followup', promptVersion: 'orange-1', contextDigest: snapshot, paramsDigest,
-      ...(paid ? { state: 'RESERVED', model: MODEL, reservedMicros: RESERVE, priceVersion: 'bj-202612' }
+      contactKey:ctx.contactKey, kind: 'COPY', scene: ctx.tier, promptVersion: 'outreach-2', contextDigest: snapshot, paramsDigest,
+      ...(paid ? { state: 'RESERVED', model: settings.model, reservedMicros: settings.reserve, priceVersion: 'cn-202612' }
         : { state: 'LOCAL', costMicros: 0, errorCode: budget ? 'LIMIT' : null, usedFallback: true }) } });
-    return { row, paid };
+    return { row, writer:paid ? settings.writer : null };
   }, { isolationLevel: 'Serializable' });
   const { row } = plan;
   if (plan.previous) return { id: row.id, replay: true, state: row.state };
   let template = fallback[tone];
   let source = 'local', reason = row.errorCode;
-  if (plan.paid) {
-    const result = await writer(tone).catch(() => ({ state: 'UNKNOWN', errorCode: 'NETWORK' }));
+  if (plan.writer) {
+    const result = await plan.writer(tone).catch(() => ({ state: 'UNKNOWN', errorCode: 'NETWORK' }));
     const { template: body, ...meta } = result;
     const blocked = meta.errorCode === 'REVIEW';
     await db.aiCall.update({ where: { id: row.id }, data: { ...meta, usedFallback: !body && !blocked } });

@@ -733,8 +733,24 @@ model AiCall {
   @@index([createdAt])
 }
 
+// The credential is write-only. Never include this row in policy DTOs or audit snapshots.
+model AiSettings {
+  id           Int     @id
+  provider     String  @default("bailian") @db.VarChar(16)
+  model        String  @default("qwen3.7-flash") @db.VarChar(64)
+  workspace    String  @default("") @db.VarChar(64)
+  sealedKey    String? @db.Text
+  dailyCents   Int     @default(100)
+  monthlyCents Int     @default(500)
+  imageRatio   String  @default("3:4") @db.VarChar(8)
+}
+
 // One database per store. The seeded row doubles as the short-lived copy/quota mutex.
 model OutreachPolicy {
+  tierMask       Int      @default(4)
+  intervalDays   Int      @default(14)
+  replyHours     Int      @default(48)
+  dailySendLimit Int      @default(5)
   id             Int      @id
   enabled        Boolean  @default(false)
   modelEnabled   Boolean  @default(false)

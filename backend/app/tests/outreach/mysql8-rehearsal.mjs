@@ -38,7 +38,20 @@ try {
   exec(prisma,['migrate','deploy'],old);
   await db.member.create({data:{id:'m77probe',name:'虚构迁移探针',phone:'00000000000'}});
   await recoveryProbe(old);
+  // Rehearse the exact previous production schema, including a previously enabled store.
+  const v13=join(tmp,'release13'), archive13=join(tmp,'release13.tar');
+  exec('git',['archive','-o',archive13,'2e673d8c912d8f482d4bf49b4a33d42225ac5a58','backend/app/prisma','backend/app/prisma.config.js','backend/app/package.json'],root);
+  exec('mkdir',['-p',v13]);
+  exec('tar',['-xf',archive13,'-C',v13]);
+  const release=join(v13,'backend/app');
+  symlinkSync(join(app,'node_modules'),join(release,'node_modules'),'dir');
+  exec(prisma,['migrate','deploy'],release);
+  await db.$executeRawUnsafe('UPDATE OutreachPolicy SET enabled=1,modelEnabled=1,revision=17 WHERE id=1');
   exec(prisma,['migrate','deploy']);
+  const policy=await db.outreachPolicy.findUniqueOrThrow({where:{id:1}});
+  assert.equal(policy.revision,18);
+  assert.ok(!policy.enabled && !policy.modelEnabled);
+  assert.equal((await db.aiSettings.findUniqueOrThrow({where:{id:1}})).sealedKey,null);
   exec(prisma,['migrate','status']);
   exec(prisma,['migrate','diff','--from-config-datasource','--to-schema','prisma/schema.prisma','--exit-code']);
   assert.equal((await db.member.findUniqueOrThrow({where:{id:'m77probe'}})).name,'虚构迁移探针');

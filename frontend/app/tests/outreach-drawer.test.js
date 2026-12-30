@@ -63,6 +63,7 @@ async function mount(t,check,role) {
   const root=node('root');
   const app=role?renderer.createApp(Queue):renderer.createApp(Drawer,{row:{memberId:'demo',name:'虚构顾客'}});
   app.directive('loading',{});
+  app.component('router-link',{setup:(_,c)=>()=>h('a',c.attrs,c.slots.default?.())});
   for (const tag of new Set([...(role?queueSource:source).matchAll(/<(el-[a-z-]+)/g)].map(m=>m[1])))
     app.component(tag,{inheritAttrs:false,setup:(_,c)=>()=>h(tag,c.attrs,c.slots.default?.())});
   app.mount(root);

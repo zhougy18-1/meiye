@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { rankMemberInactivity } from './memberInactivity.js';
 import { httpError } from '../utils/httpError.js';
 
-import { DAY, contactHistory, lockMember, readPolicy, sendSummary, contactKey, canonicalPhone } from './outreachPolicy.js';
+import { DAY, allowedTiers, contactHistory, lockMember, readPolicy, sendSummary, contactKey, canonicalPhone } from './outreachPolicy.js';
 export { DAY };
 const day = date => Math.floor((+date + 8 * 3600000) / DAY);
 export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -76,7 +76,7 @@ export function resolveVisitContext(member, services, now) {
     options:sensitive?[]:options, defaultServiceId: definite && !sensitive ? options[0].id : null };
 }
 
-export function getOutreachEligibility({ status, visit, pref, booked, sentCount, unresolved }, now) {
+export function getOutreachEligibility({ status, visit, pref, booked, sentCount, unresolved, policy }, now) {
   if (status !== 'ACTIVE') return '会员非正常状态，暂停回访';
   if (pref?.consent === 'OPTED_OUT') return '会员已拒收，停止联系';
   if (pref?.consent !== 'OPTED_IN' || !pref.consentAt || !pref.evidenceRef) return '尚未核实微信回访授权';
@@ -85,11 +85,12 @@ export function getOutreachEligibility({ status, visit, pref, booked, sentCount,
   if (booked) return '已有预约或服务待核实，暂不邀约';
   if (visit.pausedOnly) return '仅有暂停卡，请先核实情况';
   if (unresolved) return '上次复制结果待确认，请先核对是否已发送';
-  if (pref.lastSentAt && now - pref.lastSentAt < 14*DAY) return '距上次主动联系未满 14 天';
+  const gap=policy?.intervalDays ?? 14;
+  if (pref.lastSentAt && now - pref.lastSentAt < gap*DAY) return '距上次主动联系未满 '+gap+' 天';
   if (sentCount >= 2) return '近 30 天已主动联系 2 次';
   if (pref.silentCount >= 2 && pref.lastSentAt >= visit.lastVisitAt && (!pref.lastReplyAt || pref.lastSentAt >= pref.lastReplyAt))
     return '连续两次未回复，暂停主动联系';
-  if (visit.tier !== 'followup') return '首版仅开放 31–60 天橙档邀约';
+  if (!allowedTiers(policy).includes(visit.tier)) return '本店未开放此档回访';
   return null;
 }
 
@@ -118,16 +119,16 @@ export async function outreachContext(tx, memberId, actor, now, { lock = false, 
     ...member.transactions.flatMap(t => t.items.map(i => i.serviceId))].filter(Boolean))];
   const services = await tx.service.findMany({ where: { id: { in: serviceIds } }, orderBy:{id:"asc"}, select: { id: true, name: true, status: true, outreachApprovedName:true } });
   const visit = resolveVisitContext(member, new Map(services.map(s => [s.id,s])), now);
-  const { pref, sentCount, unresolved, limited } = await contactHistory(tx,member,visit,now,ignoreId);
+  const policy = await readPolicy(tx);
+  const { pref, sentCount, unresolved, limited } = await contactHistory(tx,member,visit,now,ignoreId,policy);
   // Bind a separate, narrow consent to this visit and this member only.
   const limitedKey=visit.sensitive ? digest(['visit',member.id,visit.lastVisitAt,member.outreach?.grantId,
     services,member.transactions.map(t=>[t.id,t.items]),member.packageHoldings.map(c=>[
       c.serviceIdSnapshot,c.serviceNameSnapshot,c.usages.map(u=>[u.id,u.usedAt])])]) : null;
   const limitedApproved=Boolean(limitedKey && limited?.subjectKey===limitedKey && pref.consent==='OPTED_IN');
-  const policy = await readPolicy(tx);
-  const summary = await sendSummary(tx,ignoreId);
+  const summary = await sendSummary(tx,ignoreId,policy);
   const reason = getOutreachEligibility({ status: member.status, visit, pref, booked: member.appointments.length > 0,
-    sentCount, unresolved }, now) || (!canonicalPhone(member.phone) && '缺少可核实的联系电话') ||
+    sentCount, unresolved, policy }, now) || (!canonicalPhone(member.phone) && '缺少可核实的联系电话') ||
     (visit.sensitive && !limitedApproved && '这次到店需单独同意，仅可用日期做通用回访') ||
     (!policy.enabled && '老板尚未开启本店回访') || (!summary.remaining && '全店今日微信回访名额已用完，请先核对待回标') || null;
   const snapshot = digest([member,visit,pref,policy.revision,limitedApproved]);
@@ -137,7 +138,7 @@ export async function outreachContext(tx, memberId, actor, now, { lock = false, 
   } : visit;
   return { memberId, name: member.name, phoneLast4: canonicalPhone(member.phone)?.slice(-4) || '', ...visibleVisit, snapshot, reason, eligible: !reason,
     ...(lock && {contactKey:contactKey(member), modelEnabled:policy.modelEnabled}),
-    consent: pref.consent, revision: pref.revision || 0, pausedUntil: pref.pausedUntil,
+    replyHours:policy.replyHours, consent: pref.consent, revision: pref.revision || 0, pausedUntil: pref.pausedUntil,
     canRegister: !!canonicalPhone(member.phone) && member.status === 'ACTIVE',
     ...(actor.role==='ADMIN' && {consentCheck:digest([member.id,member.phone,member.name,pref.consent,pref.revision])}),
     ...(forConsent && {limitedKey}), limitedApproved,
