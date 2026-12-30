@@ -8,6 +8,8 @@ datasource db {
 }
 
 model Member {
+  outreach MemberOutreach?
+  aiCalls  AiCall[]
   id                     String                @id
   externalId             String?               @unique @db.VarChar(64)
   classification         String?               @db.VarChar(100)
@@ -78,6 +80,8 @@ model CardType {
 }
 
 model Service {
+  // Only an exact, owner-reviewed label may be quoted.
+  outreachApprovedName String? @db.VarChar(64)
   id               String             @id
   name             String             @unique
   standardPrice    Decimal            @db.Decimal(10, 2)
@@ -645,4 +649,113 @@ model WechatMockOutbox {
   completedAt   DateTime?
 
   @@index([status, createdAt])
+}
+
+enum WechatContactConsent {
+  UNKNOWN
+  OPTED_IN
+  OPTED_OUT
+}
+
+enum AiCallKind {
+  COPY
+  POSTER
+}
+
+enum AiCallState {
+  RESERVED
+  PENDING
+  SUCCEEDED
+  FAILED
+  UNKNOWN
+  LOCAL
+}
+
+model MemberOutreach {
+  reverifyAfter  DateTime?
+  grantId        Int?
+  memberId       String               @id
+  member         Member               @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  consent        WechatContactConsent @default(UNKNOWN)
+  consentAt      DateTime?
+  consentSource  String?              @db.VarChar(32)
+  evidenceRef    String?              @db.VarChar(128)
+  noticeVersion  String?              @db.VarChar(24)
+  updatedBy      String
+  lastSentAt     DateTime?
+  lastReplyAt    DateTime?
+  lastRedSentAt  DateTime?
+  silentCount    Int                  @default(0)
+  pausedUntil    DateTime?
+  revision       Int                  @default(0)
+  updatedAt      DateTime             @updatedAt
+}
+
+model AiCall {
+  contactKey      String?     @db.Char(64)
+  id              String      @id @default(cuid())
+  requestKey      String      @unique @db.VarChar(64)
+  paramsDigest    String      @db.Char(64)
+  contextDigest   String      @db.Char(64)
+  actorId         String
+  memberId        String?
+  member          Member?     @relation(fields: [memberId], references: [id], onDelete: SetNull)
+  kind            AiCallKind
+  scene           String      @db.VarChar(32)
+  promptVersion   String      @db.VarChar(24)
+  priceVersion    String?     @db.VarChar(24)
+  model           String?     @db.VarChar(64)
+  state           AiCallState @default(RESERVED)
+  usedFallback    Boolean     @default(false)
+  providerTaskId  String?     @unique @db.VarChar(128)
+  providerReqId   String?     @db.VarChar(128)
+  inputTokens     Int?
+  outputTokens    Int?
+  imageCount      Int         @default(0)
+  reservedMicros  Int         @default(0)
+  costMicros      Int?
+  errorCode       String?     @db.VarChar(64)
+  copyCheckedAt   DateTime?
+  copiedAt        DateTime?
+  dismissedAt     DateTime?
+  dismissedBy     String?
+  dismissReason   String?     @db.VarChar(32)
+  sentAt          DateTime?
+  sentBy          String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([kind, createdAt])
+  @@index([memberId, sentAt])
+  @@index([contactKey, sentAt])
+  @@index([sentAt, dismissedAt, copyCheckedAt])
+  @@index([state, createdAt])
+  @@index([createdAt])
+}
+
+// One database per store. The seeded row doubles as the short-lived copy/quota mutex.
+model OutreachPolicy {
+  id             Int      @id
+  enabled        Boolean  @default(false)
+  modelEnabled   Boolean  @default(false)
+  revision       Int      @default(0)
+}
+
+// Append-only history. No member FK, plaintext number, name, notes or proof number.
+model OutreachConsentEvent {
+  id             Int      @id @default(autoincrement())
+  contactKey     String   @db.Char(64)
+  subjectKey     String   @db.Char(64)
+  action         String   @db.VarChar(24)
+  happenedAt     DateTime
+  recordedAt     DateTime @default(now())
+  recordedBy     String   @db.VarChar(191)
+  channel        String   @db.VarChar(20)
+  purpose        String   @db.VarChar(64)
+  noticeVersion  String   @db.VarChar(24)
+  allowedInfo    String   @db.VarChar(120)
+  source         String   @db.VarChar(32)
+  evidenceDigest String?  @unique @db.Char(64)
+
+  @@index([contactKey, action, id])
 }
